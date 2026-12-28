@@ -446,8 +446,10 @@ export function buildServer() {
       `SELECT gp.id,gp.participant_jid AS jid,gp.role,gp.is_bot AS "isBot",
               gp.joined_at AS "joinedAt",gp.removed_at AS "removedAt",
               COALESCE(ct.display_name,ct.push_name,gp.participant_jid) AS name
-       FROM group_participants gp LEFT JOIN contacts ct ON ct.id=gp.contact_id
-       WHERE gp.chat_id=$1 ORDER BY gp.removed_at NULLS FIRST,name LIMIT 500`,
+       FROM group_participants gp
+       LEFT JOIN contacts ct ON ct.id=gp.contact_id OR ct.whatsapp_jid=gp.participant_jid
+       WHERE gp.chat_id=$1 AND gp.removed_at IS NULL
+       ORDER BY name, gp.participant_jid LIMIT 5000`,
       [request.params.chatId]
     );
     return { group: group.rows[0], participants: participants.rows };

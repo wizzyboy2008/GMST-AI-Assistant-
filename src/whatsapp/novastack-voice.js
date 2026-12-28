@@ -244,18 +244,56 @@ export async function generateNovaStackVoice(text) {
     throw new Error(`NovaStack response contained neither an audio URL nor a job ID (top-level keys: ${keys || 'none'}).`);
   }
 
-  const parsedUrl = new URL(audioUrl);
-  if (parsedUrl.protocol !== 'https:' ||
-      !(parsedUrl.hostname === 'cdn-novastack.vercel.app' ||
-        parsedUrl.hostname.endsWith('.cdn-novastack.vercel.app'))) {
+  // The provider currently returns a quoted, relative audio endpoint rather than a CDN URL.
+  // Normalize it, resolve it against the API origin, and keep the host allowlist strict.
+  let audioReference = audioUrl.trim();
+  if (audioReference.startsWith('"') && audioReference.endsWith('"')) {
+    try { audioReference = JSON.parse(audioReference); }
+    catch { audioReference = audioReference.slice(1, -1); }
+  }
+  const apiOrigin = new URL(API_URL).origin;
+  let parsedUrl;
+  try { parsedUrl = new URL(audioReference, apiOrigin); }
+  catch { throw new Error('NovaStack returned an invalid audio endpoint.'); }
+
+  const isAllowedAudioHost = hostname =>
+    hostname === 'api-novastack.vercel.app' ||
+    hostname === 'cdn-novastack.vercel.app' ||
+    hostname.endsWith('.cdn-novastack.vercel.app');
+
+  if (parsedUrl.protocol !== 'https:' || !isAllowedAudioHost(parsedUrl.hostname) ||
+      parsedUrl.username || parsedUrl.password) {
     throw new Error('NovaStack returned an untrusted audio URL.');
   }
 
-  const audioResponse = await fetch(parsedUrl, {
-    headers: { Accept: 'audio/mpeg, application/octet-stream' },
-    signal: AbortSignal.timeout(45000)
-  });
-  if (!audioResponse.ok) throw new Error(`NovaStack audio download failed (${audioResponse.status}).`);
+  // Do not let fetch follow an unchecked redirect to an arbitrary host.
+  let audioResponse;
+  let downloadUrl = parsedUrl;
+  for (let redirectCount = 0; redirectCount <= 3; redirectCount++) {
+    const headers = { Accept: 'audio/mpeg, application/octet-stream, audio/*' };
+    if (downloadUrl.hostname === 'api-novastack.vercel.app') {
+      headers['x-api-key'] = apiKey;
+    }
+    audioResponse = await fetch(downloadUrl, {
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(45000)
+    });
+    if (![301, 302, 303, 307, 308].includes(audioResponse.status)) break;
+    const location = audioResponse.headers.get('location');
+    if (!location || redirectCount === 3) {
+      throw new Error('NovaStack audio endpoint returned an invalid redirect.');
+    }
+    try { downloadUrl = new URL(location, downloadUrl); }
+    catch { throw new Error('NovaStack audio endpoint returned an invalid redirect URL.'); }
+    if (downloadUrl.protocol !== 'https:' || !isAllowedAudioHost(downloadUrl.hostname) ||
+        downloadUrl.username || downloadUrl.password) {
+      throw new Error('NovaStack audio endpoint redirected to an untrusted host.');
+    }
+  }
+  if (!audioResponse.ok) {
+    throw new Error(`NovaStack audio download failed (${audioResponse.status}).`);
+  }
 
   const declaredLength = Number(audioResponse.headers.get('content-length') || 0);
   if (declaredLength > MAX_AUDIO_BYTES) throw new Error('NovaStack audio exceeds the 15 MB limit.');

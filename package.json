@@ -26,6 +26,10 @@
     "redis": "^5.10.0",
     "ffmpeg-static": "^5.2.0",
     "mammoth": "^1.9.1",
-    "pdf-parse": "^1.1.1"
+    "pdf-parse": "^1.1.1",
+    "pdfkit": "^0.17.2",
+    "docx": "^9.5.1",
+    "exceljs": "^4.4.0",
+    "pptxgenjs": "^3.12.0"
   }
 }

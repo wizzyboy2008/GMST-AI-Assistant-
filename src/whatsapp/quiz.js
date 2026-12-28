@@ -85,7 +85,7 @@ async function revealAndAdvance(sock, quizId, chatJid, questionId) {
   try {
     await client.query('BEGIN');
     const lock = await client.query(
-      'SELECT id,question_text,explanation,question_order,quiz_id FROM quiz_questions WHERE id=$1 AND revealed_at IS NULL FOR UPDATE',
+      `SELECT qq.id,qq.question_text,qq.explanation,qq.question_order,qq.quiz_id FROM quiz_questions qq JOIN quizzes q ON q.id=qq.quiz_id WHERE qq.id=$1 AND qq.revealed_at IS NULL AND q.status='open' FOR UPDATE OF qq`,
       [questionId]
     );
     if (!lock.rowCount) { await client.query('COMMIT'); return; }
@@ -158,7 +158,7 @@ async function finishQuiz(sock, quizId, chatJid) {
   questionTimers.delete(quizId);
 }
 
-export async function createQuiz(sock, accountId, chatId, chatJid, prompt) {
+export async function createQuiz(sock, accountId, chatId, chatJid, prompt, options = {}) {
   const countMatch = prompt.match(/\b(\d{1,2})\s*(?:questions?|qns?)\b/i);
   const count = Math.min(20, Math.max(1, Number(countMatch?.[1] || 10)));
   const topic = prompt
@@ -168,7 +168,7 @@ export async function createQuiz(sock, accountId, chatId, chatJid, prompt) {
   const raw = await generateAIReply(
     `Create a ${count}-question multiple-choice educational quiz about: ${topic}. Return ONLY valid JSON with shape {"title":"...","description":"...","questions":[{"question":"...","options":["A","B","C","D"],"correctIndex":0,"explanation":"..."}]}. Exactly ${count} questions, exactly four distinct options each, correctIndex integer 0-3. Explanations must briefly teach why the correct answer is right. Make questions accurate, age-appropriate, and non-repetitive. Do not include markdown.`,
     [],
-    { systemPrompt: 'You are a careful educational assessment author. Output valid JSON only.', timeoutMs: 60000, maxTokens: 5000 }
+    { systemPrompt: 'You are a careful educational assessment author. Output valid JSON only.', timeoutMs: 60000, maxTokens: 5000, signal: options.signal }
   );
   const quiz = parseJson(raw);
   if (!Array.isArray(quiz.questions) || quiz.questions.length !== count) throw new Error('AI did not return the requested number of questions.');
@@ -225,6 +225,31 @@ export async function createQuiz(sock, accountId, chatId, chatJid, prompt) {
     throw error;
   }
   console.log(`Quiz ${quizId} started in sequential mode with ${count} questions.`);
+}
+
+
+export async function cancelActiveQuiz(sock, chatId, chatJid) {
+  const result = await db().query(
+    "UPDATE quizzes SET status='cancelled',updated_at=now() WHERE chat_id=$1 AND status='open' RETURNING id,title",
+    [chatId]
+  );
+  for (const quiz of result.rows) {
+    const timer = questionTimers.get(quiz.id);
+    if (timer) clearTimeout(timer);
+    questionTimers.delete(quiz.id);
+    for (const [messageId, entry] of activePolls) {
+      if (entry.quizId === quiz.id) activePolls.delete(messageId);
+    }
+  }
+  if (result.rowCount) {
+    await sock.sendMessage(chatJid, {
+      text: result.rows.length === 1
+        ? `⏹️ Quiz cancelled: *${result.rows[0].title}*. Voting and scoring for this quiz have stopped.`
+        : `⏹️ Cancelled ${result.rowCount} active quizzes in this chat. Voting and scoring have stopped.`
+    });
+    return true;
+  }
+  return false;
 }
 
 export async function handleQuizPollUpdates(sock, updates) {

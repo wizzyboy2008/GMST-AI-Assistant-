@@ -29,23 +29,88 @@ export async function generateAIReply(text, history = [], options = {}) {
 }
 
 
-// OpenAI-compatible tool-calling entry point used for WhatsApp group operations.
+// OpenAI-compatible multi-step tool orchestrator. The model receives each tool
+// result and may call another tool until it has enough evidence to answer.
 export async function generateAIWithTools(text, history = [], tools = [], options = {}) {
   const model = process.env.XKIRO_MODEL || 'cohere/command-a';
   const systemPrompt = options.systemPrompt ||
-    "You are GMST AI, an educational WhatsApp group assistant. Understand the administrator's exact intent, including natural Nigerian English. Use the correct tool: 'group info', 'group details', 'members', 'admins', 'who can send', or 'confirm/check whether the group is open/locked' means call get_group_info (read-only); 'bot settings', 'welcome', 'goodbye', 'anti-spam', 'anti-link', 'trusted members', or 'rules configuration' means call get_group_settings. Never substitute one for the other. A request to confirm/check an action means READ the current WhatsApp state; do not repeat the change. A request to open/unlock means allow all participants to send messages. A request to lock means admins only can send. For a request to promote/demote a person, use set_group_member_admin and only the exact JID provided in the explicit @mention context. If no exact mentioned participant is supplied, ask the admin to tag the person; never guess. Never claim a change succeeded unless the tool result explicitly confirms it. Do not invent settings, member identities, or permissions.";
-  const response = await getClient().chat.completions.create({
-    model,
-    messages: [
-      { role: 'system', content: systemPrompt },
-      ...history.slice(-12),
-      { role: 'user', content: text }
-    ],
-    tools,
-    tool_choice: 'auto',
-    parallel_tool_calls: false,
-    temperature: 0.2,
-    max_tokens: options.maxTokens || 500
-  }, { timeout: options.timeoutMs || 25000, signal: options.signal });
-  return response.choices?.[0]?.message || { role: 'assistant', content: '' };
+    "You are GMST AI, an educational WhatsApp group assistant. Understand natural Nigerian English. Inspect tool descriptions and choose the capabilities that can supply the requested facts. You may call multiple tools in sequence when one result is incomplete or points to another source. Never invent identities or claim an action succeeded without a verified tool result. Distinguish actual WhatsApp group information from saved bot settings. For group info, members, admins, ownership and messaging permissions, inspect WhatsApp metadata. For contact names, use contact/participant identity information. For changes, verify permissions and use only the relevant action tool. The current speaker identity is supplied in context; do not confuse the speaker with the person being discussed.";
+  const messages = [
+    { role: 'system', content: systemPrompt },
+    ...history.slice(-12),
+    { role: 'user', content: text }
+  ];
+  const outcomes = [];
+  const maxRounds = Math.min(6, Math.max(1, Number(options.maxToolRounds) || 5));
+  const maxCalls = Math.min(12, Math.max(1, Number(options.maxToolCalls) || 8));
+  let callCount = 0;
+  let finalContent = '';
+
+  for (let round = 0; round < maxRounds; round++) {
+    const response = await getClient().chat.completions.create({
+      model,
+      messages,
+      tools,
+      tool_choice: 'auto',
+      parallel_tool_calls: false,
+      temperature: 0.2,
+      max_tokens: options.maxTokens || 650
+    }, { timeout: options.timeoutMs || 25000, signal: options.signal });
+    const assistantMessage = response.choices?.[0]?.message || {};
+    const toolCalls = Array.isArray(assistantMessage.tool_calls) ? assistantMessage.tool_calls : [];
+    finalContent = String(assistantMessage.content || '').trim();
+
+    if (!toolCalls.length) break;
+    messages.push({
+      role: 'assistant',
+      content: assistantMessage.content || null,
+      tool_calls: toolCalls
+    });
+
+    let executedThisRound = 0;
+    for (const call of toolCalls) {
+      if (callCount >= maxCalls) {
+        messages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          content: JSON.stringify({ error: 'Tool-call safety limit reached. Answer using the verified information already retrieved.' })
+        });
+        continue;
+      }
+      callCount++;
+      executedThisRound++;
+      const name = call.function?.name;
+      let args;
+      try {
+        args = JSON.parse(call.function?.arguments || '{}');
+        if (!name || typeof options.executeTool !== 'function') {
+          throw new Error('Tool execution is not configured.');
+        }
+        const result = await options.executeTool(name, args);
+        outcomes.push({ name, args, result });
+        messages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          content: JSON.stringify({ result })
+        });
+      } catch (error) {
+        const message = String(error?.message || 'Tool execution failed').slice(0, 1200);
+        outcomes.push({ name, args: args || {}, error: message });
+        messages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          content: JSON.stringify({ error: message })
+        });
+      }
+    }
+    if (!executedThisRound || callCount >= maxCalls) {
+      // Give the model one final chance to synthesize the evidence and stop.
+      if (round + 1 >= maxRounds) break;
+    }
+  }
+
+  if (!finalContent && outcomes.length) {
+    finalContent = 'I retrieved the available information, but could not produce a final explanation. Please try asking more specifically.';
+  }
+  return { role: 'assistant', content: finalContent, outcomes, toolCallCount: callCount };
 }

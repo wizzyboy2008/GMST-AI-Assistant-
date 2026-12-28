@@ -737,8 +737,8 @@ export async function handleIncomingMessage(sock, accountId, msg) {
         maxToolCalls: 8,
         executeTool: (toolName, args) => {
           const createIntent = /\\b(create|make|start|open)\\b.{0,35}\\b(new\\s+)?(whatsapp\\s+)?group\\b/i.test(prompt);
-          const addIntent = /\\b(add|invite|include)\\b.{0,45}\\b(member|person|participant|user)\\b/i.test(prompt) ||
-            /\\b(add|invite|include)\\b.{0,45}\\b@/i.test(prompt);
+          const addIntent = /\\b(add(?:ing)?|invite(?:d|s|ing)?|include(?:d|s|ing)?)\\b.{0,60}\\b(member|person|participant|user|them|him|her|another|other)\\b/i.test(prompt) ||
+            /\\b(add(?:ing)?|invite(?:d|s|ing)?|include(?:d|s|ing)?)\\b.{0,60}\\b@/i.test(prompt);
           if (toolName === 'create_whatsapp_group' && !createIntent) {
             throw new Error('Safety guard: a new group may only be created when the user explicitly asks to create a new group. For follow-up member requests, use add_whatsapp_group_participants.');
           }

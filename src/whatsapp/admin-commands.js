@@ -13,6 +13,10 @@ export const groupAdminTools = [
   { type: 'function', function: { name: 'trust_group_member', description: 'Add a current group participant to the trusted-member list so automatic spam and link moderation will not act on them.', parameters: { type: 'object', properties: { member_jid: { type: 'string', description: 'The exact WhatsApp participant JID of the member to trust.' } }, required: ['member_jid'], additionalProperties: false } } },
   { type: 'function', function: { name: 'untrust_group_member', description: 'Remove a participant from this group trusted-member list.', parameters: { type: 'object', properties: { member_jid: { type: 'string' } }, required: ['member_jid'], additionalProperties: false } } },
   { type: 'function', function: { name: 'list_trusted_group_members', description: 'List the trusted members configured for this group.', parameters: { type: 'object', properties: {}, additionalProperties: false } } },
+  { type: 'function', function: { name: 'set_group_message_mode', description: 'Lock the group so only admins can send messages, or unlock it so all participants can send messages. Use only when the admin explicitly asks to lock or unlock group messaging.', parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['admins_only', 'everyone'] } }, required: ['mode'], additionalProperties: false } } },
+  { type: 'function', function: { name: 'set_group_info_mode', description: 'Restrict group subject, description and settings edits to admins, or allow all participants to edit group info.', parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['admins_only', 'everyone'] } }, required: ['mode'], additionalProperties: false } } },
+  { type: 'function', function: { name: 'set_group_subject', description: 'Change this WhatsApp group name/subject.', parameters: { type: 'object', properties: { subject: { type: 'string' } }, required: ['subject'], additionalProperties: false } } },
+  { type: 'function', function: { name: 'set_group_description', description: 'Change this WhatsApp group description.', parameters: { type: 'object', properties: { description: { type: 'string' } }, required: ['description'], additionalProperties: false } } },
   { type: 'function', function: { name: 'get_group_settings', description: 'Read the current welcome, goodbye, anti-link, allowed-domain and rules settings for this group.', parameters: { type: 'object', properties: {}, additionalProperties: false } } }
 ];
 
@@ -42,6 +46,19 @@ async function isCurrentGroupAdmin(sock, groupJid, senderJid) {
   return Boolean(participant?.admin || participant?.superadmin);
 }
 
+async function requireBotAdmin(sock, groupJid) {
+  const metadata = await sock.groupMetadata(groupJid);
+  const botJid = sock.user?.id;
+  const botLid = sock.user?.lid;
+  const bot = (metadata.participants || []).find(p =>
+    [p.id, p.lid, p.phoneNumber].filter(Boolean).some(id => id === botJid || id === botLid)
+  );
+  if (!bot?.admin && !bot?.superadmin) {
+    throw new Error('GMST AI must be a group admin before it can change group administration settings.');
+  }
+  return metadata;
+}
+
 async function audit(stored, action, details = {}, outcome = 'success') {
   await db().query(
     `INSERT INTO audit_logs (actor_type,actor_id,action,resource_type,resource_id,outcome,details)
@@ -63,6 +80,46 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
     'INSERT INTO group_settings (chat_id) VALUES ($1) ON CONFLICT (chat_id) DO NOTHING',
     [stored.chatId]
   );
+
+  if (toolName === 'set_group_message_mode') {
+    if (!['admins_only', 'everyone'].includes(args.mode)) throw new Error('Choose admins_only or everyone.');
+    await requireBotAdmin(sock, stored.jid);
+    const setting = args.mode === 'admins_only' ? 'announcement' : 'not_announcement';
+    await sock.groupSettingUpdate(stored.jid, setting);
+    await audit(stored, 'group_message_mode_updated', { mode: args.mode });
+    return args.mode === 'admins_only'
+      ? 'Group locked: only admins can send messages.'
+      : 'Group unlocked: all participants can send messages.';
+  }
+
+  if (toolName === 'set_group_info_mode') {
+    if (!['admins_only', 'everyone'].includes(args.mode)) throw new Error('Choose admins_only or everyone.');
+    await requireBotAdmin(sock, stored.jid);
+    const setting = args.mode === 'admins_only' ? 'locked' : 'unlocked';
+    await sock.groupSettingUpdate(stored.jid, setting);
+    await audit(stored, 'group_info_mode_updated', { mode: args.mode });
+    return args.mode === 'admins_only'
+      ? 'Group info locked: only admins can edit group information.'
+      : 'Group info unlocked: participants can edit group information.';
+  }
+
+  if (toolName === 'set_group_subject') {
+    const subject = String(args.subject || '').trim();
+    if (!subject || subject.length > 100) throw new Error('Group name must be between 1 and 100 characters.');
+    await requireBotAdmin(sock, stored.jid);
+    await sock.groupUpdateSubject(stored.jid, subject);
+    await audit(stored, 'group_subject_updated', { subject });
+    return 'Group name updated to: ' + subject;
+  }
+
+  if (toolName === 'set_group_description') {
+    const description = String(args.description || '').trim();
+    if (!description || description.length > 2048) throw new Error('Group description must be between 1 and 2,048 characters.');
+    await requireBotAdmin(sock, stored.jid);
+    await sock.groupUpdateDescription(stored.jid, description);
+    await audit(stored, 'group_description_updated', { length: description.length });
+    return 'Group description updated successfully.';
+  }
 
   if (toolName === 'get_group_settings') {
     const result = await db().query(

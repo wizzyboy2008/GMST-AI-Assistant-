@@ -7,17 +7,10 @@ const pool = () => getDatabasePool();
 let writeQueue = Promise.resolve();
 
 function serialize(value) {
-  return JSON.stringify(value, (_key, item) => {
-    if (Buffer.isBuffer(item)) return { type: 'Buffer', data: [...item] };
-    if (item instanceof Uint8Array) return { type: 'Buffer', data: [...item] };
-    return item;
-  });
+  return JSON.stringify(value, BufferJSON.replacer);
 }
 function deserialize(value) {
-  return JSON.parse(value, (_key, item) => {
-    if (item && item.type === 'Buffer' && Array.isArray(item.data)) return Buffer.from(item.data);
-    return item;
-  });
+  return JSON.parse(value, BufferJSON.reviver);
 }
 function encryptionKey() {
   const encoded = process.env.WHATSAPP_AUTH_ENCRYPTION_KEY;

@@ -667,6 +667,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
     const aiMessage = await generateAIWithTools(prompt + mentionContext, history, groupAdminTools, { signal: controller.signal });
     if (controller.signal.aborted) return;
     let reply = String(aiMessage.content || '').trim();
+    let replyMentions = [];
     if (Array.isArray(aiMessage.tool_calls) && aiMessage.tool_calls.length) {
       const outcomes = [];
       for (const call of aiMessage.tool_calls) {
@@ -674,7 +675,13 @@ export async function handleIncomingMessage(sock, accountId, msg) {
         try { args = JSON.parse(call.function?.arguments || '{}'); }
         catch { throw new Error('AI returned invalid arguments for a group administration tool.'); }
         try {
-          outcomes.push(await executeGroupAdminTool(sock, stored, call.function?.name, args));
+          const outcome = await executeGroupAdminTool(sock, stored, call.function?.name, args);
+          if (outcome && typeof outcome === 'object' && typeof outcome.text === 'string') {
+            outcomes.push(outcome.text);
+            if (Array.isArray(outcome.mentions)) replyMentions.push(...outcome.mentions);
+          } else {
+            outcomes.push(String(outcome));
+          }
         } catch (toolError) {
           outcomes.push('Could not complete that action: ' + toolError.message);
         }
@@ -683,7 +690,10 @@ export async function handleIncomingMessage(sock, accountId, msg) {
     }
     if (!reply) reply = 'I could not determine a response. Please rephrase your request.';
     // Send the answer before waiting for the conversation-history write.
-    await sendAndStore(sock, accountId, jid, { text: reply }, { quoted: msg });
+    await sendAndStore(sock, accountId, jid, {
+      text: reply,
+      ...(replyMentions.length ? { mentions: [...new Set(replyMentions)] } : {})
+    }, { quoted: msg });
     persistAI(stored.chatId, prompt, reply).catch(error =>
       console.error('AI conversation persistence failed:', error.message)
     );

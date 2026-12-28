@@ -45,7 +45,7 @@ async function isCurrentGroupAdmin(sock, groupJid, senderJid) {
 async function audit(stored, action, details = {}, outcome = 'success') {
   await db().query(
     `INSERT INTO audit_logs (actor_type,actor_id,action,resource_type,resource_id,outcome,details)
-     VALUES ('whatsapp_group_admin',$1,$2,'group',$3,$4,$5::jsonb)`,
+     VALUES ('admin',$1,$2,'group',$3,$4,$5::jsonb)`,
     [stored.sender, action, stored.chatId, outcome, JSON.stringify(details)]
   );
 }

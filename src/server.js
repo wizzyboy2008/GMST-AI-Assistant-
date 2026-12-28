@@ -129,9 +129,13 @@ export function buildServer() {
   app.get('/api/dashboard/chats', async () => {
     const db = getDatabasePool();
     const result = await db.query(`
-      SELECT id, name, whatsapp_chat_jid AS jid, chat_type AS type,
-             COALESCE(unread_count, 0)::int AS unread, last_message_at AS "lastMessageAt"
-      FROM chats ORDER BY last_message_at DESC NULLS LAST LIMIT 100
+      SELECT c.id, COALESCE(c.name,ct.display_name,ct.push_name,c.whatsapp_chat_jid) AS name,
+             c.whatsapp_chat_jid AS jid, c.chat_type AS type, c.profile_picture_url AS "profilePictureUrl",
+             COALESCE(ct.profile_picture_url,c.profile_picture_url) AS "profilePictureUrl",
+             COALESCE(c.unread_count, 0)::int AS unread, c.last_message_at AS "lastMessageAt",
+             (SELECT m.body FROM messages m WHERE m.chat_id=c.id AND m.deleted_at IS NULL ORDER BY m.sent_at DESC NULLS LAST LIMIT 1) AS "lastMessage"
+      FROM chats c LEFT JOIN contacts ct ON ct.whatsapp_jid=c.whatsapp_chat_jid
+      ORDER BY c.last_message_at DESC NULLS LAST LIMIT 100
     `);
     return { items: result.rows };
   });
@@ -172,10 +176,12 @@ export function buildServer() {
   app.get('/api/dashboard/chats/:chatId/messages', async (request, reply) => {
     const db = getDatabasePool();
     const result = await db.query(
-      `SELECT id, whatsapp_message_id AS "messageId", sender_jid AS sender,
+      `SELECT m.id, m.whatsapp_message_id AS "messageId", m.sender_jid AS sender,
+              COALESCE(ct.display_name,ct.push_name,ct.phone_number,m.sender_jid) AS "senderName",
               body, message_type AS type, from_me AS "fromMe", sent_at AS "sentAt"
-       FROM messages WHERE chat_id=$1 AND deleted_at IS NULL
-       ORDER BY sent_at DESC NULLS LAST LIMIT 100`,
+       FROM messages m LEFT JOIN contacts ct ON ct.whatsapp_jid=m.sender_jid
+       WHERE m.chat_id=$1 AND m.deleted_at IS NULL
+       ORDER BY m.sent_at DESC NULLS LAST LIMIT 100`,
       [request.params.chatId]
     );
     return { items: result.rows.reverse() };

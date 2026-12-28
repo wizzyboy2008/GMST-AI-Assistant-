@@ -9,6 +9,10 @@ export const groupAdminTools = [
   { type: 'function', function: { name: 'set_group_rules', description: 'Set the group rules text that is appended to new-member welcome messages.', parameters: { type: 'object', properties: { rules: { type: 'string' } }, required: ['rules'], additionalProperties: false } } },
   { type: 'function', function: { name: 'allow_group_link_domain', description: 'Add a trusted domain to the group anti-link allowlist.', parameters: { type: 'object', properties: { domain: { type: 'string' } }, required: ['domain'], additionalProperties: false } } },
   { type: 'function', function: { name: 'remove_group_link_domain', description: 'Remove a trusted domain from the group anti-link allowlist.', parameters: { type: 'object', properties: { domain: { type: 'string' } }, required: ['domain'], additionalProperties: false } } },
+  { type: 'function', function: { name: 'set_group_anti_spam', description: 'Enable or disable automatic spam and repeated-message moderation in this group.', parameters: { type: 'object', properties: { enabled: { type: 'boolean' } }, required: ['enabled'], additionalProperties: false } } },
+  { type: 'function', function: { name: 'trust_group_member', description: 'Add a current group participant to the trusted-member list so automatic spam and link moderation will not act on them.', parameters: { type: 'object', properties: { member_jid: { type: 'string', description: 'The exact WhatsApp participant JID of the member to trust.' } }, required: ['member_jid'], additionalProperties: false } } },
+  { type: 'function', function: { name: 'untrust_group_member', description: 'Remove a participant from this group trusted-member list.', parameters: { type: 'object', properties: { member_jid: { type: 'string' } }, required: ['member_jid'], additionalProperties: false } } },
+  { type: 'function', function: { name: 'list_trusted_group_members', description: 'List the trusted members configured for this group.', parameters: { type: 'object', properties: {}, additionalProperties: false } } },
   { type: 'function', function: { name: 'get_group_settings', description: 'Read the current welcome, goodbye, anti-link, allowed-domain and rules settings for this group.', parameters: { type: 'object', properties: {}, additionalProperties: false } } }
 ];
 
@@ -71,6 +75,8 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
       'Group settings:',
       'Welcome: ' + (s.welcome_enabled ? 'ON' : 'OFF'),
       'Goodbye: ' + (extra.goodbye_enabled === false ? 'OFF' : 'ON'),
+      'Anti-spam: ' + (s.anti_spam_enabled ? 'ON' : 'OFF'),
+      'Trusted members: ' + ((extra.trusted_member_jids || []).length),
       'Anti-link: ' + (s.anti_link_enabled ? 'ON' : 'OFF'),
       'Allowed domains: ' + ((s.allowed_domains || []).join(', ') || 'none'),
       'Rules: ' + (s.rules_message ? s.rules_message : 'not configured')
@@ -112,6 +118,38 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
     await db().query('UPDATE group_settings SET rules_message=$2,updated_at=now() WHERE chat_id=$1',[stored.chatId,rules]);
     await audit(stored,'group_rules_updated',{length:rules.length});
     return 'Group rules saved successfully.';
+  }
+
+  if (toolName === 'set_group_anti_spam') {
+    if (typeof args.enabled !== 'boolean') throw new Error('The anti-spam enabled value must be true or false.');
+    await db().query('UPDATE group_settings SET anti_spam_enabled=$2,updated_at=now() WHERE chat_id=$1',[stored.chatId,args.enabled]);
+    await audit(stored,'group_antispam_updated',{enabled:args.enabled});
+    return 'Automatic spam and repeated-message moderation ' + (args.enabled ? 'enabled' : 'disabled') + ' for this group.';
+  }
+
+  if (toolName === 'list_trusted_group_members') {
+    const result = await db().query("SELECT COALESCE(settings->'trusted_member_jids','[]'::jsonb) AS members FROM group_settings WHERE chat_id=$1",[stored.chatId]);
+    const members = result.rows[0]?.members || [];
+    return members.length ? 'Trusted group members:\n' + members.join('\n') : 'There are no trusted members configured for this group.';
+  }
+
+  if (toolName === 'trust_group_member' || toolName === 'untrust_group_member') {
+    const memberJid = String(args.member_jid || '').trim();
+    if (!memberJid || !memberJid.includes('@') || memberJid.length > 160) throw new Error('Provide the exact WhatsApp participant JID for that member.');
+    const metadata = await sock.groupMetadata(stored.jid);
+    const participant = (metadata.participants || []).find(p =>
+      [p.id,p.lid,p.phoneNumber].filter(Boolean).includes(memberJid)
+    );
+    if (!participant) throw new Error('That JID is not a current participant in this group.');
+    const canonical = participant.id || memberJid;
+    if (toolName === 'trust_group_member') {
+      await db().query("UPDATE group_settings SET settings=jsonb_set(settings,'{trusted_member_jids}',(SELECT to_jsonb(ARRAY(SELECT DISTINCT jsonb_array_elements_text(COALESCE(settings->'trusted_member_jids','[]'::jsonb)) UNION SELECT $2))),true),updated_at=now() WHERE chat_id=$1",[stored.chatId,canonical]);
+      await audit(stored,'group_member_trusted',{memberJid:canonical});
+      return 'Member added to this group’s trusted list.';
+    }
+    await db().query("UPDATE group_settings SET settings=jsonb_set(settings,'{trusted_member_jids}',(SELECT COALESCE(jsonb_agg(value),'[]'::jsonb) FROM jsonb_array_elements_text(COALESCE(settings->'trusted_member_jids','[]'::jsonb)) AS t(value) WHERE value<>$2),true),updated_at=now() WHERE chat_id=$1",[stored.chatId,canonical]);
+    await audit(stored,'group_member_untrusted',{memberJid:canonical});
+    return 'Member removed from this group’s trusted list.';
   }
 
   const domain=normaliseDomain(args.domain);

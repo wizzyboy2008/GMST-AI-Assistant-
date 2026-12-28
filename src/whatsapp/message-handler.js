@@ -83,15 +83,16 @@ export async function syncGroupMetadata(sock, groupJid) {
       'INSERT INTO group_settings (chat_id,anti_link_enabled,delete_links_immediately,warn_before_sanction) VALUES ($1,true,true,false) ON CONFLICT (chat_id) DO NOTHING',
       [chatId]
     );
+    await client.query('UPDATE group_participants SET removed_at=now(), updated_at=now() WHERE chat_id=$1 AND removed_at IS NULL', [chatId]);
     for (const participant of metadata.participants || []) {
       const role = participant.admin === 'superadmin' ? 'superadmin' :
         participant.admin === 'admin' ? 'admin' : 'member';
       await client.query(
         `INSERT INTO group_participants (chat_id,participant_jid,role,is_bot,updated_at)
-         VALUES ($1,$2,$3,false,now())
+         VALUES ($1,$2,$3,$4,now())
          ON CONFLICT (chat_id,participant_jid) DO UPDATE SET
-          role=EXCLUDED.role, removed_at=NULL, updated_at=now()`,
-        [chatId, participant.id, role]
+          role=EXCLUDED.role, is_bot=EXCLUDED.is_bot, removed_at=NULL, updated_at=now()`,
+        [chatId, participant.id, role, participant.id === sock.user?.id]
       );
     }
     await client.query('COMMIT');

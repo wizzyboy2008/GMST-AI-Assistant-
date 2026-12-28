@@ -21,7 +21,8 @@ export function buildServer() {
   app.get('/', async (_request, reply) => reply.type('text/html; charset=utf-8').send(pairingPage));
   app.get('/pair', async (_request, reply) => reply.type('text/html; charset=utf-8').send(pairingPage));
   app.addHook('preHandler', async (request, reply) => {
-    if (request.url === '/health' || request.url === '/' || request.url === '/pair') return;
+    const pathname = new URL(request.url, 'http://localhost').pathname;
+    if (pathname === '/health' || pathname === '/' || pathname === '/pair') return;
     if (!token) return reply.code(503).send({ error: 'BOT_CONTROL_TOKEN is not configured.' });
     if (request.headers.authorization !== `Bearer ${token}`) return reply.code(401).send({ error: 'Unauthorized' });
   });

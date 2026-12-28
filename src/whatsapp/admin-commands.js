@@ -17,6 +17,8 @@ export const groupAdminTools = [
   { type: 'function', function: { name: 'set_group_info_mode', description: 'Restrict group subject, description and settings edits to admins, or allow all participants to edit group info.', parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['admins_only', 'everyone'] } }, required: ['mode'], additionalProperties: false } } },
   { type: 'function', function: { name: 'set_group_subject', description: 'Change this WhatsApp group name/subject.', parameters: { type: 'object', properties: { subject: { type: 'string' } }, required: ['subject'], additionalProperties: false } } },
   { type: 'function', function: { name: 'set_group_description', description: 'Change this WhatsApp group description.', parameters: { type: 'object', properties: { description: { type: 'string' } }, required: ['description'], additionalProperties: false } } },
+  { type: 'function', function: { name: 'get_group_info', description: 'Get actual WhatsApp group information, NOT GMST bot configuration settings. Use for requests like group info, group details, who is admin, how many members, group name/description, and to verify whether group messaging or group-info editing is currently locked. This reads fresh WhatsApp group metadata and does not change anything.', parameters: { type: 'object', properties: {}, additionalProperties: false } } },
+  { type: 'function', function: { name: 'set_group_member_admin', description: 'Promote or demote a specific current WhatsApp group participant as an admin. Only use when the group admin explicitly requests promotion or demotion. The member_jid must be supplied from an explicit WhatsApp @mention context, never guessed from a display name.', parameters: { type: 'object', properties: { member_jid: { type: 'string', description: 'Exact participant JID resolved from the message @mention context.' }, action: { type: 'string', enum: ['promote', 'demote'] } }, required: ['member_jid','action'], additionalProperties: false } } },
   { type: 'function', function: { name: 'get_group_settings', description: 'Read the current welcome, goodbye, anti-spam, trusted-member, anti-link, allowed-domain and rules settings for this group.', parameters: { type: 'object', properties: {}, additionalProperties: false } } }
 ];
 
@@ -103,23 +105,35 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
   if (toolName === 'set_group_message_mode') {
     if (!['admins_only', 'everyone'].includes(args.mode)) throw new Error('Choose admins_only or everyone.');
     await requireBotAdmin(sock, stored.jid);
-    const setting = args.mode === 'admins_only' ? 'announcement' : 'not_announcement';
-    await sock.groupSettingUpdate(stored.jid, setting);
-    await audit(stored, 'group_message_mode_updated', { mode: args.mode });
-    return args.mode === 'admins_only'
-      ? 'Group locked: only admins can send messages.'
-      : 'Group unlocked: all participants can send messages.';
+    const expectedAnnounce = args.mode === 'admins_only';
+    await sock.groupSettingUpdate(stored.jid, expectedAnnounce ? 'announcement' : 'not_announcement');
+    const verified = await sock.groupMetadata(stored.jid);
+    if (typeof verified.announce === 'boolean' && verified.announce !== expectedAnnounce) {
+      throw new Error('WhatsApp did not confirm the requested messaging setting. Current state: ' + (verified.announce ? 'admins only' : 'everyone') + '.');
+    }
+    await audit(stored, 'group_message_mode_updated', { mode: args.mode, verified: typeof verified.announce === 'boolean' });
+    return verified.announce === true
+      ? 'Confirmed by WhatsApp: the group is locked; only admins can send messages.'
+      : verified.announce === false
+        ? 'Confirmed by WhatsApp: the group is open; all participants can send messages.'
+        : 'WhatsApp accepted the group messaging update, but its current state could not be independently verified.';
   }
 
   if (toolName === 'set_group_info_mode') {
     if (!['admins_only', 'everyone'].includes(args.mode)) throw new Error('Choose admins_only or everyone.');
     await requireBotAdmin(sock, stored.jid);
-    const setting = args.mode === 'admins_only' ? 'locked' : 'unlocked';
-    await sock.groupSettingUpdate(stored.jid, setting);
-    await audit(stored, 'group_info_mode_updated', { mode: args.mode });
-    return args.mode === 'admins_only'
-      ? 'Group info locked: only admins can edit group information.'
-      : 'Group info unlocked: participants can edit group information.';
+    const expectedRestrict = args.mode === 'admins_only';
+    await sock.groupSettingUpdate(stored.jid, expectedRestrict ? 'locked' : 'unlocked');
+    const verified = await sock.groupMetadata(stored.jid);
+    if (typeof verified.restrict === 'boolean' && verified.restrict !== expectedRestrict) {
+      throw new Error('WhatsApp did not confirm the requested group-info setting. Current state: ' + (verified.restrict ? 'admins only' : 'everyone') + '.');
+    }
+    await audit(stored, 'group_info_mode_updated', { mode: args.mode, verified: typeof verified.restrict === 'boolean' });
+    return verified.restrict === true
+      ? 'Confirmed by WhatsApp: only admins can edit group information.'
+      : verified.restrict === false
+        ? 'Confirmed by WhatsApp: all participants can edit group information.'
+        : 'WhatsApp accepted the update, but the current group-info permission could not be independently verified.';
   }
 
   if (toolName === 'set_group_subject') {
@@ -138,6 +152,67 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
     await sock.groupUpdateDescription(stored.jid, description);
     await audit(stored, 'group_description_updated', { length: description.length });
     return 'Group description updated successfully.';
+  }
+
+  if (toolName === 'get_group_info') {
+    const metadata = await sock.groupMetadata(stored.jid);
+    const participants = metadata.participants || [];
+    const admins = participants.filter(p => p.admin || p.superadmin);
+    const subject = metadata.subject || 'Unnamed group';
+    const description = metadata.desc || 'No group description set';
+    const messaging = typeof metadata.announce === 'boolean'
+      ? (metadata.announce ? 'Admins only (locked)' : 'All participants (open)')
+      : 'Unknown';
+    const editing = typeof metadata.restrict === 'boolean'
+      ? (metadata.restrict ? 'Admins only' : 'All participants')
+      : 'Unknown';
+    const adminNames = admins.map(p => p.notify || p.name || p.verifiedName || p.phoneNumber || p.id).filter(Boolean);
+    return [
+      'WhatsApp group information:',
+      'Name: ' + subject,
+      'Description: ' + description,
+      'Members: ' + participants.length,
+      'Group admins (' + admins.length + '): ' + (adminNames.join(', ') || 'Not available'),
+      'Who can send messages: ' + messaging,
+      'Who can edit group info: ' + editing
+    ].join('\\n');
+  }
+
+  if (toolName === 'set_group_member_admin') {
+    const memberJid = String(args.member_jid || '').trim();
+    if (!memberJid || !memberJid.includes('@')) {
+      throw new Error('I could not identify the tagged member. Please mention the person directly using WhatsApp @mention.');
+    }
+    if (!['promote','demote'].includes(args.action)) throw new Error('Choose promote or demote.');
+    const metadata = await requireBotAdmin(sock, stored.jid);
+    const participant = (metadata.participants || []).find(p =>
+      sameWhatsAppUser([memberJid], [p.id,p.lid,p.phoneNumber])
+    );
+    if (!participant) throw new Error('The mentioned account is not a current participant in this group.');
+    if (sameWhatsAppUser([sock.user?.id,sock.user?.lid], [participant.id,participant.lid,participant.phoneNumber])) {
+      throw new Error('I cannot change my own group-admin role.');
+    }
+    const alreadyAdmin = Boolean(participant.admin || participant.superadmin);
+    if (args.action === 'promote' && alreadyAdmin) {
+      return 'No change made: that participant is already a group admin.';
+    }
+    if (args.action === 'demote' && !alreadyAdmin) {
+      return 'No change made: that participant is not currently a group admin.';
+    }
+    await sock.groupParticipantsUpdate(stored.jid, [participant.id], args.action);
+    const refreshed = await sock.groupMetadata(stored.jid);
+    const updated = (refreshed.participants || []).find(p =>
+      sameWhatsAppUser([memberJid], [p.id,p.lid,p.phoneNumber])
+    );
+    const confirmed = Boolean(updated?.admin || updated?.superadmin);
+    if ((args.action === 'promote') !== confirmed) {
+      throw new Error('WhatsApp did not confirm the requested admin-role change. Please check the group participant list.');
+    }
+    const label = participant.notify || participant.name || participant.verifiedName || participant.phoneNumber || participant.id;
+    await audit(stored, 'group_member_admin_role_updated', { memberJid: participant.id, action: args.action, verified: true });
+    return args.action === 'promote'
+      ? 'Confirmed by WhatsApp: ' + label + ' is now a group admin.'
+      : 'Confirmed by WhatsApp: ' + label + ' is no longer a group admin.';
   }
 
   if (toolName === 'get_group_settings') {

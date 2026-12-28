@@ -54,7 +54,8 @@ if(token)localStorage.setItem('gmst_pairing_password',token);
 tokenInput.value=token;
 function setStatus(message,type){status.textContent=message;dot.className='dot'+(type?' '+type:'')}
 async function api(path,method,body){
- const response=await fetch(path,{method:method||'GET',headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,cache:'no-store'});
+ const headers={'Authorization':'Bearer '+token};if(body!==undefined)headers['Content-Type']='application/json';
+ const response=await fetch(path,{method:method||'GET',headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store'});
  const data=await response.json().catch(function(){return {error:'Server returned an unreadable response ('+response.status+').'}});
  if(!response.ok)throw new Error(data.error||'Request failed ('+response.status+').');
  return data;

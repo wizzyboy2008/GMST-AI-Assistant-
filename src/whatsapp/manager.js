@@ -2,7 +2,7 @@ import 'dotenv/config';
 import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 import { resolveWhatsAppAccount, loadAuthState, markAccountStatus, purgeAuthState } from './auth-store.js';
-import { handleIncomingMessage, syncGroupMetadata, syncWhatsAppContacts, syncLidMapping, welcomeParticipants, goodbyeParticipants } from './message-handler.js';
+import { handleIncomingMessage, syncGroupMetadata, syncWhatsAppContacts, syncLidMapping, syncKnownGroupMetadata, welcomeParticipants, goodbyeParticipants } from './message-handler.js';
 import { handleQuizPollUpdates, resumeActiveQuizzes } from './quiz.js';
 
 export class WhatsAppManager {
@@ -65,6 +65,7 @@ export class WhatsAppManager {
           this.account.jid = sock.user?.id || null;
           await markAccountStatus(this.account.id, 'connected', this.account.jid);
           console.log('WhatsApp connected.');
+          syncKnownGroupMetadata(sock).catch(error => console.error('Initial group contact sync failed:', error.message));
           resumeActiveQuizzes(sock).catch(error => console.error('Active quiz restore failed:', error.message));
         }
         if (update.connection === 'close') {

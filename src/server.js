@@ -353,7 +353,7 @@ export function buildServer() {
     }
     let mentionJids = [];
     if (Array.isArray(input.mentions) && input.mentions.length) {
-      const candidates = [...new Set(input.mentions.map(value => String(value).trim()).filter(value => /^\\d+@s\\.whatsapp\\.net$/.test(value)))].slice(0, 20);
+      const candidates = [...new Set(input.mentions.map(value => String(value).trim()).filter(value => /^\d+@s\.whatsapp\.net$/.test(value)))].slice(0, 20);
       if (candidates.length) {
         const groupCheck = await db.query(
           "SELECT 1 FROM chats WHERE id=$1 AND chat_type='group'",

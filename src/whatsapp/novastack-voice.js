@@ -1,20 +1,56 @@
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import ffmpegPath from 'ffmpeg-static';
+
 const API_URL = 'https://api-novastack.vercel.app/v1/voice/novastack-1.0-voice';
 const MAX_AUDIO_BYTES = 15 * 1024 * 1024;
+
+async function convertMp3ToOggOpus(input) {
+  if (!ffmpegPath) throw new Error('FFmpeg binary is unavailable.');
+  const dir = await mkdtemp(join(tmpdir(), 'gmst-novastack-'));
+  const source = join(dir, 'source.mp3');
+  const output = join(dir, 'voice.ogg');
+  try {
+    await writeFile(source, input);
+    await new Promise((resolve, reject) => {
+      const child = spawn(ffmpegPath, [
+        '-hide_banner', '-loglevel', 'error', '-y',
+        '-i', source, '-vn', '-ac', '1', '-ar', '48000',
+        '-c:a', 'libopus', '-b:a', '32k', '-application', 'voip',
+        '-f', 'ogg', output
+      ], { stdio: ['ignore', 'ignore', 'pipe'] });
+      let stderr = '';
+      child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+      child.once('error', reject);
+      child.once('close', code => code === 0
+        ? resolve()
+        : reject(new Error(`FFmpeg audio conversion failed (code ${code}): ${stderr.slice(-800)}`)));
+    });
+    const audio = await readFile(output);
+    if (audio.subarray(0, 4).toString('ascii') !== 'OggS') {
+      throw new Error('FFmpeg did not produce a valid OGG container.');
+    }
+    return audio;
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
 
 export async function generateNovaStackVoice(text) {
   const apiKey = process.env.NOVASTACK_API_KEY;
   if (!apiKey) throw new Error('NOVASTACK_API_KEY is not configured.');
 
   const voice = process.env.NOVASTACK_VOICE || 'en-US-AriaNeural';
-  const format = 'opus';
-  const response = await fetch(`${API_URL}?voice=${encodeURIComponent(voice)}&format=${format}`, {
+  const response = await fetch(API_URL, {
     method: 'POST',
     headers: {
       'x-api-key': apiKey,
       'Content-Type': 'application/json',
       'Accept': 'application/json'
     },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ text, voice }),
     signal: AbortSignal.timeout(45000)
   });
 
@@ -40,7 +76,7 @@ export async function generateNovaStackVoice(text) {
   }
 
   const audioResponse = await fetch(parsedUrl, {
-    headers: { Accept: 'audio/ogg, audio/opus, application/octet-stream' },
+    headers: { Accept: 'audio/mpeg, application/octet-stream' },
     signal: AbortSignal.timeout(45000)
   });
   if (!audioResponse.ok) throw new Error(`NovaStack audio download failed (${audioResponse.status}).`);
@@ -49,8 +85,5 @@ export async function generateNovaStackVoice(text) {
   if (declaredLength > MAX_AUDIO_BYTES) throw new Error('NovaStack audio exceeds the 15 MB limit.');
   const audio = Buffer.from(await audioResponse.arrayBuffer());
   if (!audio.length || audio.length > MAX_AUDIO_BYTES) throw new Error('NovaStack returned empty or oversized audio.');
-  if (audio.subarray(0, 4).toString('ascii') !== 'OggS') {
-    throw new Error('NovaStack OPUS output is not an OGG container; refusing to send it as a WhatsApp voice note.');
-  }
-  return audio;
+  return convertMp3ToOggOpus(audio);
 }

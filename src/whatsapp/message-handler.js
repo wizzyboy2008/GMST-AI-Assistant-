@@ -657,7 +657,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
           };
         }).filter(Boolean);
         return resolved.length
-          ? '\\n\\nExplicit WhatsApp @mentions in this message (use the exact member_jid for any requested member action): ' + JSON.stringify(resolved)
+          ? '\n\nExplicit WhatsApp @mentions in this message (use the exact member_jid for any requested member action): ' + JSON.stringify(resolved)
           : '';
       } catch (error) {
         console.warn('Could not resolve explicit group mentions:', error.message);

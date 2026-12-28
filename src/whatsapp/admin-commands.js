@@ -175,7 +175,7 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
       'Group admins (' + admins.length + '): ' + (adminNames.join(', ') || 'Not available'),
       'Who can send messages: ' + messaging,
       'Who can edit group info: ' + editing
-    ].join('\\n');
+    ].join('\n');
   }
 
   if (toolName === 'set_group_member_admin') {

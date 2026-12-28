@@ -72,21 +72,33 @@ async function resolveParticipantDisplayName(participant) {
     String(value).split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
   ).filter(Boolean);
   const saved = await db().query(
-    `SELECT display_name,push_name FROM contacts
+    \`SELECT display_name,push_name,phone_number FROM contacts
      WHERE whatsapp_jid = ANY($1::text[])
         OR whatsapp_lid = ANY($1::text[])
         OR phone_number = ANY($2::text[])
      ORDER BY CASE WHEN display_name IS NOT NULL AND display_name <> '' THEN 0
                    WHEN push_name IS NOT NULL AND push_name <> '' THEN 1 ELSE 2 END
-     LIMIT 1`,
+     LIMIT 1\`,
     [ids, digits]
   ).catch(() => ({ rows: [] }));
   const row = saved.rows[0] || {};
   const name = [row.display_name, row.push_name, participant?.notify,
     participant?.name, participant?.verifiedName]
     .map(value => String(value || '').trim())
-    .find(value => value && !value.includes('@') && !/^\+?[0-9\s()-]+$/.test(value));
-  return name || null;
+    .find(value => value && !value.includes('@') && !/^\\+?[0-9\\s()-]+$/.test(value));
+  if (name) return name;
+
+  // If no usable contact name exists, show a real phone number, never a raw JID/LID.
+  for (const candidate of [row.phone_number, participant?.phoneNumber, participant?.id]) {
+    if (!candidate) continue;
+    const raw = String(candidate).trim();
+    const server = raw.includes('@') ? raw.split('@')[1].toLowerCase() : '';
+    if (server && server !== 's.whatsapp.net') continue;
+    const local = raw.split('@')[0].split(':')[0];
+    const number = local.replace(/[^0-9]/g, '');
+    if (number.length >= 7) return '+' + number;
+  }
+  return 'Phone number unavailable';
 }
 
 async function isCurrentGroupAdmin(sock, groupJid, senderJid) {
@@ -247,7 +259,7 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
       const digits = ids.map(value => String(value).split('@')[0].split(':')[0].replace(/[^0-9]/g, '')).filter(Boolean);
       const label = await resolveParticipantDisplayName(participant);
       return {
-        label: label || 'WhatsApp contact name unavailable',
+        label,
         jid: participant?.id || participant?.phoneNumber || participant?.lid || null
       };
     };
@@ -314,7 +326,7 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
     }
     const label = await resolveParticipantDisplayName(participant);
     await audit(stored, 'group_member_admin_role_updated', { memberJid: participant.id, action: args.action, verified: true });
-    const displayLabel = label || 'The tagged member';
+    const displayLabel = label;
     return args.action === 'promote'
       ? 'Confirmed by WhatsApp: ' + displayLabel + ' is now a group admin.'
       : 'Confirmed by WhatsApp: ' + displayLabel + ' is no longer a group admin.';

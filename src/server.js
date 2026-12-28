@@ -246,13 +246,34 @@ export function buildServer() {
     const result = await db.query(
       `SELECT m.id, m.whatsapp_message_id AS "messageId", m.sender_jid AS sender,
               COALESCE(ct.display_name,ct.push_name,ct.phone_number,m.sender_jid) AS "senderName",
-              body, message_type AS type, from_me AS "fromMe", sent_at AS "sentAt"
+              body, message_type AS type, from_me AS "fromMe", sent_at AS "sentAt",
+              ma.id AS "mediaId", ma.original_filename AS "fileName", ma.mime_type AS "mimeType",
+              ma.metadata->>'caption' AS caption
        FROM messages m LEFT JOIN contacts ct ON ct.whatsapp_jid=m.sender_jid
+       LEFT JOIN media_assets ma ON ma.message_id=m.id
        WHERE m.chat_id=$1 AND m.deleted_at IS NULL
        ORDER BY m.sent_at DESC NULLS LAST LIMIT 100`,
       [request.params.chatId]
     );
-    return { items: result.rows.reverse() };
+    return { items: result.rows.reverse().map(row => ({
+      ...row,
+      mediaUrl: row.mediaId ? '/api/dashboard/media/' + row.mediaId : null
+    })) };
+  });
+  app.get('/api/dashboard/media/:mediaId', async (request, reply) => {
+    const db = getDatabasePool();
+    const result = await db.query(
+      'SELECT content,mime_type,original_filename FROM media_assets WHERE id=$1 AND content IS NOT NULL',
+      [request.params.mediaId]
+    );
+    if (!result.rowCount) return reply.code(404).send({ error: 'Media not found.' });
+    const item = result.rows[0];
+    const inline = String(item.mime_type || '').startsWith('image/') || String(item.mime_type || '').startsWith('audio/');
+    reply.header('Content-Type', item.mime_type || 'application/octet-stream');
+    reply.header('Content-Disposition', (inline ? 'inline' : 'attachment') + '; filename="' + String(item.original_filename || 'attachment').replace(/["\\\r\n]/g, '_') + '"');
+    reply.header('Cache-Control', 'private, max-age=3600');
+    reply.header('X-Content-Type-Options', 'nosniff');
+    return reply.send(item.content);
   });
   app.post('/api/dashboard/chats/:chatId/messages', async (request, reply) => {
     const input = request.body || {};
@@ -304,14 +325,26 @@ export function buildServer() {
       storedType = kind;
     }
     const sent = await whatsapp.sock.sendMessage(chat.rows[0].whatsapp_chat_jid, content);
-    await db.query(
+    const saved = await db.query(
       `INSERT INTO messages (whatsapp_message_id,chat_id,sender_jid,message_type,body,from_me,sent_at,raw_metadata)
        VALUES ($1,$2,$3,$4,$5,true,now(),$6::jsonb)
-       ON CONFLICT (chat_id,whatsapp_message_id) DO NOTHING`,
+       ON CONFLICT (chat_id,whatsapp_message_id) DO NOTHING
+       RETURNING id`,
       [sent?.key?.id || null, chat.rows[0].id, whatsapp.sock.user?.id || null, storedType, storedBody, JSON.stringify(metadata)]
     );
+    const messageId = saved.rows[0]?.id;
+    if (kind !== 'text' && messageId) {
+      await db.query(
+        `INSERT INTO media_assets
+          (message_id,storage_key,original_filename,mime_type,file_size_bytes,content,metadata)
+         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)`,
+        [messageId, 'db:' + randomBytes(16).toString('hex'), metadata.fileName, metadata.mimeType,
+         Buffer.from(input.data, 'base64').length, Buffer.from(input.data, 'base64'),
+         JSON.stringify({ kind, caption: text || null })]
+      );
+    }
     await db.query('UPDATE chats SET last_message_at=now(),updated_at=now() WHERE id=$1', [chat.rows[0].id]);
-    return { ok: true };
+    return { ok: true, messageId };
   });
   app.get('/api/dashboard/groups/:chatId', async (request, reply) => {
     const db = getDatabasePool();

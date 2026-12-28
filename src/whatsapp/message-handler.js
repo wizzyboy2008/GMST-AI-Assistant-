@@ -735,7 +735,18 @@ export async function handleIncomingMessage(sock, accountId, msg) {
         signal: controller.signal,
         maxToolRounds: 5,
         maxToolCalls: 8,
-        executeTool: (toolName, args) => executeGroupAdminTool(sock, stored, toolName, args)
+        executeTool: (toolName, args) => {
+          const createIntent = /\\b(create|make|start|open)\\b.{0,35}\\b(new\\s+)?(whatsapp\\s+)?group\\b/i.test(prompt);
+          const addIntent = /\\b(add|invite|include)\\b.{0,45}\\b(member|person|participant|user)\\b/i.test(prompt) ||
+            /\\b(add|invite|include)\\b.{0,45}\\b@/i.test(prompt);
+          if (toolName === 'create_whatsapp_group' && !createIntent) {
+            throw new Error('Safety guard: a new group may only be created when the user explicitly asks to create a new group. For follow-up member requests, use add_whatsapp_group_participants.');
+          }
+          if (toolName === 'add_whatsapp_group_participants' && !addIntent) {
+            throw new Error('Safety guard: adding members requires an explicit add/invite request.');
+          }
+          return executeGroupAdminTool(sock, stored, toolName, args);
+        }
       }
     );
     if (controller.signal.aborted) return;

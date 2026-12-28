@@ -745,25 +745,25 @@ export async function handleIncomingMessage(sock, accountId, msg) {
         maxToolRounds: 5,
         maxToolCalls: 8,
         executeTool: (toolName, args) => {
-          const createIntent = /\\b(create|make|start|open)\\b.{0,35}\\b(new\\s+)?(whatsapp\\s+)?group\\b/i.test(prompt);
-          const addIntent = /\\b(add(?:ing)?|invite(?:d|s|ing)?|include(?:d|s|ing)?)\\b.{0,60}\\b(member|person|participant|user|them|him|her|another|other)\\b/i.test(prompt) ||
-            /\\b(add(?:ing)?|invite(?:d|s|ing)?|include(?:d|s|ing)?)\\b.{0,60}\\b@/i.test(prompt);
+          const createIntent = /\b(create|make|start|open)\b.{0,35}\b(new\s+)?(whatsapp\s+)?group\b/i.test(prompt);
+          const addIntent = /\b(add(?:ing)?|invite(?:d|s|ing)?|include(?:d|s|ing)?)\b.{0,60}\b(member|person|participant|user|them|him|her|another|other)\b/i.test(prompt) ||
+            /\b(add(?:ing)?|invite(?:d|s|ing)?|include(?:d|s|ing)?)\b.{0,60}\b@/i.test(prompt);
           if (toolName === 'create_whatsapp_group' && !createIntent) {
             throw new Error('Safety guard: a new group may only be created when the user explicitly asks to create a new group. For follow-up member requests, use add_whatsapp_group_participants.');
           }
           if (toolName === 'add_whatsapp_group_participants' && !addIntent) {
             throw new Error('Safety guard: adding members requires an explicit add/invite request.');
           }
-          if (toolName === 'save_ai_memory' && !/\\b(remember|save|store|keep|note)\\b/i.test(prompt)) {
+          if (toolName === 'save_ai_memory' && !/\b(remember|save|store|keep|note)\b/i.test(prompt)) {
             throw new Error('Safety guard: only save a memory when the user explicitly asks GMST to remember or store it.');
           }
-          if (toolName === 'update_ai_memory' && !/\\b(update|correct|change|revise)\\b.{0,50}\\b(memory|memories|remembered)\\b/i.test(prompt)) {
+          if (toolName === 'update_ai_memory' && !/\b(update|correct|change|revise)\b.{0,50}\b(memory|memories|remembered)\b/i.test(prompt)) {
             throw new Error('Safety guard: updating memory requires an explicit correction or update request.');
           }
-          if (toolName === 'delete_ai_memory' && !/\\b(forget|delete|remove)\\b.{0,60}\\b(memory|memories|that|this|it)\\b/i.test(prompt)) {
+          if (toolName === 'delete_ai_memory' && !/\b(forget|delete|remove)\b.{0,60}\b(memory|memories|that|this|it)\b/i.test(prompt)) {
             throw new Error('Safety guard: deleting memory requires an explicit forget/delete request.');
           }
-          if (toolName === 'cleanup_expired_ai_memories' && !/\\b(clean ?up|cleanup|purge)\\b.{0,60}\\b(memory|memories|expired)\\b|\\b(memory|memories)\\b.{0,60}\\b(clean ?up|cleanup|purge|expired)\\b/i.test(prompt)) {
+          if (toolName === 'cleanup_expired_ai_memories' && !/\b(clean ?up|cleanup|purge)\b.{0,60}\b(memory|memories|expired)\b|\b(memory|memories)\b.{0,60}\b(clean ?up|cleanup|purge|expired)\b/i.test(prompt)) {
             throw new Error('Safety guard: memory cleanup must be explicitly requested; only expired entries can be removed.');
           }
           if (aiMemoryTools.some(tool => tool.function.name === toolName)) {

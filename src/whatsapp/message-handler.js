@@ -1,4 +1,5 @@
 import { getDatabasePool } from '../config/database.js';
+import { downloadMediaMessage } from '@whiskeysockets/baileys';
 import { generateAIReply } from '../ai/client.js';
 import { createQuiz, cancelActiveQuiz } from './quiz.js';
 
@@ -21,11 +22,41 @@ export function extractText(message) {
     m.videoMessage?.caption || m.documentMessage?.caption ||
     m.buttonsResponseMessage?.selectedDisplayText || m.listResponseMessage?.title || '';
 }
-async function saveIncoming(accountId, msg, text) {
+function getMediaDescriptor(message = {}) {
+  const unwrapped = unwrapMessage(message);
+  const entries = [
+    ['imageMessage', 'image'], ['videoMessage', 'video'],
+    ['audioMessage', 'audio'], ['documentMessage', 'file'],
+    ['stickerMessage', 'image']
+  ];
+  for (const [key, kind] of entries) {
+    const node = unwrapped?.[key];
+    if (node) return { node, kind, messageType: key, mimeType: node.mimetype || (key === 'stickerMessage' ? 'image/webp' : 'application/octet-stream'), fileName: node.fileName || (kind === 'image' ? 'image' : kind === 'video' ? 'video' : kind === 'audio' ? 'audio' : 'document') };
+  }
+  return null;
+}
+async function saveIncoming(accountId, msg, text, sock = null) {
   const jid = msg.key.remoteJid;
   const isGroup = jid?.endsWith('@g.us');
   const sender = msg.key.participant || (msg.key.fromMe ? null : jid);
   const pushName = msg.pushName || null;
+  const descriptor = getMediaDescriptor(msg.message);
+  let mediaBuffer = null;
+  if (descriptor && sock) {
+    try {
+      mediaBuffer = await downloadMediaMessage(msg, 'buffer', {}, {
+        logger: console,
+        reuploadRequest: sock.updateMediaMessage
+      });
+      if (!Buffer.isBuffer(mediaBuffer)) mediaBuffer = Buffer.from(mediaBuffer);
+      if (!mediaBuffer.length || mediaBuffer.length > 10 * 1024 * 1024) {
+        console.warn('Incoming WhatsApp media skipped: empty or exceeds 10 MB limit.');
+        mediaBuffer = null;
+      }
+    } catch (error) {
+      console.error('Incoming WhatsApp media download failed:', error.message);
+    }
+  }
   const client = await db().connect();
   try {
     await client.query('BEGIN');
@@ -48,16 +79,35 @@ async function saveIncoming(accountId, msg, text) {
         [sender, pushName]
       );
     }
-    await client.query(
+    const messageType = descriptor ? descriptor.kind : (Object.keys(unwrapMessage(msg.message)).find(k => k.endsWith('Message')) || 'text');
+    const saved = await client.query(
       `INSERT INTO messages
        (whatsapp_message_id, chat_id, sender_jid, message_type, body, from_me, sent_at, raw_metadata)
        VALUES ($1,$2,$3,$4,$5,$6,to_timestamp($7),$8::jsonb)
-       ON CONFLICT (chat_id, whatsapp_message_id) DO NOTHING`,
-      [msg.key.id || null, chat.rows[0].id, sender,
-       Object.keys(unwrapMessage(msg.message)).find(k => k.endsWith('Message')) || 'text',
-       text || null, Boolean(msg.key.fromMe), Number(msg.messageTimestamp || Date.now()/1000),
-       JSON.stringify({ isGroup, pushName, participant: msg.key.participant || null })]
+       ON CONFLICT (chat_id, whatsapp_message_id) DO UPDATE SET
+         raw_metadata=COALESCE(messages.raw_metadata, '{}'::jsonb) || EXCLUDED.raw_metadata
+       RETURNING id`,
+      [msg.key.id || null, chat.rows[0].id, sender, messageType, text || null,
+       Boolean(msg.key.fromMe), Number(msg.messageTimestamp || Date.now()/1000),
+       JSON.stringify({ isGroup, pushName, participant: msg.key.participant || null,
+         mediaPending: Boolean(descriptor && !mediaBuffer),
+         mediaKind: descriptor?.kind || null })]
     );
+    const messageId = saved.rows[0]?.id;
+    if (descriptor && mediaBuffer && messageId) {
+      const caption = descriptor.node.caption || text || null;
+      await client.query(
+        `INSERT INTO media_assets
+          (message_id,storage_key,original_filename,mime_type,file_size_bytes,content,metadata)
+         SELECT $1,$2,$3,$4,$5,$6,$7::jsonb
+         WHERE NOT EXISTS (SELECT 1 FROM media_assets WHERE message_id=$1)`,
+        [messageId, 'db:' + msg.key.id, descriptor.fileName,
+         descriptor.mimeType, mediaBuffer.length, mediaBuffer,
+         JSON.stringify({ kind: descriptor.kind, caption, source: 'whatsapp_incoming' })]
+      );
+    }
+    await client.query('UPDATE chats SET last_message_at=GREATEST(COALESCE(last_message_at,to_timestamp($2)),to_timestamp($2)),updated_at=now() WHERE id=$1',
+      [chat.rows[0].id, Number(msg.messageTimestamp || Date.now()/1000)]);
     await client.query('COMMIT');
     return { chatId: chat.rows[0].id, isGroup, sender, jid };
   } catch (error) {
@@ -70,13 +120,13 @@ async function saveIncoming(accountId, msg, text) {
 
 async function sendAndStore(sock, accountId, jid, content, options) {
   const sent = await sock.sendMessage(jid, content, options);
-  if (sent?.message) await saveIncoming(accountId, sent, extractText(sent.message));
+  if (sent?.message) await saveIncoming(accountId, sent, extractText(sent.message), sock);
   return sent;
 }
 
-function persistMessageInBackground(accountId, msg, text, label = 'Message') {
+function persistMessageInBackground(accountId, msg, text, label = 'Message', sock = null) {
   if (!msg?.message) return;
-  saveIncoming(accountId, msg, text).catch(error => {
+  saveIncoming(accountId, msg, text, sock).catch(error => {
     console.error(`${label} background persistence failed:`, error.message);
   });
 }
@@ -322,7 +372,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
 
   // Read receipt and Neon history persistence run independently of the AI response.
   if (!jid.endsWith('@g.us')) {
-    persistMessageInBackground(accountId, msg, text, 'Incoming DM');
+    persistMessageInBackground(accountId, msg, text, 'Incoming DM', sock);
 
     const stopComposing = await startComposing(sock, jid);
     const dmSystemPrompt = [
@@ -341,7 +391,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
         timeoutMs: 25000
       });
       const sent = await sock.sendMessage(jid, { text: reply });
-      persistMessageInBackground(accountId, sent, extractText(sent?.message), 'AI DM redirect');
+      persistMessageInBackground(accountId, sent, extractText(sent?.message), 'AI DM redirect', sock);
     } catch (error) {
       console.error('DM AI routing failed:', error.message);
       const fallback = `Thanks for contacting GMST. For direct assistance with your request, please message our support team at ${dmRedirect}.`;
@@ -349,7 +399,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
         console.error('DM fallback delivery failed:', sendError.message);
         return null;
       });
-      persistMessageInBackground(accountId, sent, extractText(sent?.message), 'DM fallback');
+      persistMessageInBackground(accountId, sent, extractText(sent?.message), 'DM fallback', sock);
     } finally {
       await stopComposing();
     }
@@ -357,7 +407,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
   }
 
   // The read receipt is already running in the background; don't hold up AI processing for it.
-  const stored = await saveIncoming(accountId, msg, text);
+  const stored = await saveIncoming(accountId, msg, text, sock);
 
   if (await applyAntiLink(sock, msg, stored, text)) return;
   const commandPrefix = `${aiPrefix} `;

@@ -3,6 +3,7 @@ import { downloadMediaMessage } from '@whiskeysockets/baileys';
 import { generateAIReply, generateAIWithTools } from '../ai/client.js';
 import { aiMemoryTools, executeAIMemoryTool } from '../ai/memory.js';
 import { createQuiz, cancelActiveQuiz } from './quiz.js';
+import { generateNovaStackVoice } from './novastack-voice.js';
 
 const activeTasks = new Map();
 
@@ -776,6 +777,26 @@ export async function handleIncomingMessage(sock, accountId, msg) {
       text: reply,
       ...(replyMentions.length ? { mentions: [...new Set(replyMentions)] } : {})
     }, { quoted: msg });
+
+    // Voice is supplementary: the text answer is always delivered first.
+    // A NovaStack outage must never turn a successful text answer into a failed reply.
+    if (process.env.NOVASTACK_VOICE_ENABLED !== 'false') {
+      try {
+        const voiceAudio = await generateNovaStackVoice(reply);
+        if (!controller.signal.aborted) {
+          const voiceMessage = await sock.sendMessage(jid, {
+            audio: voiceAudio,
+            mimetype: 'audio/ogg; codecs=opus',
+            ptt: true
+          }, { quoted: msg });
+          if (voiceMessage?.message) {
+            persistMessageInBackground(accountId, voiceMessage, '', 'NovaStack voice reply', sock);
+          }
+        }
+      } catch (voiceError) {
+        console.error('NovaStack voice generation/delivery failed; text reply was preserved:', voiceError.message);
+      }
+    }
     persistAI(stored.chatId, prompt, reply).catch(error =>
       console.error('AI conversation persistence failed:', error.message)
     );

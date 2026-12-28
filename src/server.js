@@ -106,6 +106,9 @@ export function buildServer() {
   app.get('/', async (_request, reply) => reply.type('text/html; charset=utf-8').send(pairingPage));
   app.get('/pair', async (_request, reply) => reply.type('text/html; charset=utf-8').send(pairingPage));
   app.get('/dashboard', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    reply.header('Pragma', 'no-cache');
+    reply.header('Expires', '0');
     const ticket = String(request.query?.ticket || '');
     if (ticket) {
       const expiresAt = dashboardTickets.get(ticket);

@@ -314,7 +314,7 @@ function jidAliases(value) {
     const cleanLocal = local.split(':')[0];
     aliases.add(`${cleanLocal}@${server}`);
     if (server === 's.whatsapp.net') aliases.add(cleanLocal.replace(/[^0-9]/g, ''));
-  } else if (/^\\+?[0-9]+$/.test(raw)) {
+  } else if (/^[+0-9]+$/.test(raw)) {
     aliases.add(raw.replace(/[^0-9]/g, ''));
   }
   aliases.delete('');

@@ -3,7 +3,7 @@ import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion } from '@whis
 import { Boom } from '@hapi/boom';
 import QRCode from 'qrcode';
 import { resolveWhatsAppAccount, loadAuthState, markAccountStatus, purgeAuthState } from './auth-store.js';
-import { handleIncomingMessage, syncGroupMetadata } from './message-handler.js';
+import { handleIncomingMessage, syncGroupMetadata, welcomeParticipants } from './message-handler.js';
 
 export class WhatsAppManager {
   constructor() {

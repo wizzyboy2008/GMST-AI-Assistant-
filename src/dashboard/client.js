@@ -46,7 +46,7 @@ function renderChatMessage(m,chat){
  else if(m.mediaUrl&&m.type==='file') media='<button class="chat-media-file-open" type="button" data-media-index="'+idx+'">▤ '+esc(m.fileName||'Open attachment')+'</button>';
  else if(m.type==='image'||m.type==='video'||m.type==='audio'||m.type==='file') media='<div class="chat-media-missing">'+esc(m.body||'Attachment unavailable')+'</div>';
  const quote=m.quotedMessageId?'<div class="bubble-quoted"><strong>'+esc(m.quotedSenderName||'Reply')+'</strong><span>'+esc(m.quotedMessageBody||'Original message')+'</span></div>':'';
- return '<div class="bubble-row '+(m.fromMe?'mine':'')+'" data-message-id="'+esc(m.id)+'"><div class="bubble">'+sender+quote+media+(caption?'<div class="bubble-caption">'+esc(caption)+'</div>':'')+'<div class="bubble-time">'+esc(time)+(m.fromMe?' ✓':'')+'</div></div></div>';
+ return '<div class="bubble-row '+(m.fromMe?'mine':'')+'" data-message-id="'+esc(m.id)+'"><div class="bubble">'+sender+quote+media+(caption?'<div class="bubble-caption">'+esc(caption)+'</div>':'')+'<div class="bubble-footer"><button type="button" class="bubble-reply-action" aria-label="Reply to message" title="Reply">↶</button><span class="bubble-time">'+esc(time)+(m.fromMe?' ✓':'')+'</span></div></div></div>';
 }
 function closeMediaViewer(){document.getElementById('gmstMediaViewer')?.remove()}
 function showMediaViewer(index){

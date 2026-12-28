@@ -107,16 +107,79 @@ export async function generateNovaStackVoice(text) {
     throw new Error(String(payload.message || payload.error || 'NovaStack voice generation failed.'));
   }
 
-  const candidates = [
-    payload?.audio_url, payload?.audioUrl, payload?.url,
-    payload?.data?.audio_url, payload?.data?.audioUrl, payload?.data?.url,
-    payload?.result?.audio_url, payload?.result?.audioUrl, payload?.result?.url,
-    payload?.audio?.url, payload?.data?.audio?.url, payload?.result?.audio?.url
-  ];
-  const audioUrl = candidates.find(value => typeof value === 'string' && value.startsWith('https://'));
+  // NovaStack may return an asynchronous job ID instead of an audio URL.
+  // Poll the documented GET /v1/voice/jobs/{jobId} endpoint using the same API key.
+  const findAudioUrl = value => {
+    if (!value || typeof value !== 'object') return null;
+    for (const [key, child] of Object.entries(value)) {
+      if (/^(audio_url|audioUrl|audio_uri|audioUri)$/i.test(key) &&
+          typeof child === 'string' && child.startsWith('https://')) return child;
+      const nested = findAudioUrl(child);
+      if (nested) return nested;
+    }
+    return null;
+  };
+  const findJobId = value => {
+    if (!value || typeof value !== 'object') return null;
+    for (const [key, child] of Object.entries(value)) {
+      if (/^(job_id|jobId)$/i.test(key) && typeof child === 'string') return child;
+      const nested = findJobId(child);
+      if (nested) return nested;
+    }
+    return null;
+  };
+
+  let audioUrl = findAudioUrl(payload);
+  const jobId = findJobId(payload);
+  if (!audioUrl && jobId) {
+    if (!/^[a-zA-Z0-9_-]{6,200}$/.test(jobId)) {
+      throw new Error('NovaStack returned an invalid voice job ID.');
+    }
+    const statusUrl = new URL(`https://api-novastack.vercel.app/v1/voice/jobs/${encodeURIComponent(jobId)}`);
+    const deadline = Date.now() + 120000;
+    let lastStatus = 'pending';
+    while (Date.now() < deadline && !audioUrl) {
+      await new Promise(resolve => setTimeout(resolve, 2500));
+      const statusResponse = await fetch(statusUrl, {
+        method: 'GET',
+        headers: { 'x-api-key': apiKey, 'Accept': 'application/json' },
+        signal: AbortSignal.timeout(20000)
+      });
+      const statusText = await statusResponse.text();
+      let statusPayload;
+      try { statusPayload = JSON.parse(statusText); }
+      catch { throw new Error('NovaStack job-status endpoint returned non-JSON data.'); }
+      if (!statusResponse.ok || statusPayload?.success === false) {
+        throw new Error(`NovaStack voice job check failed (${statusResponse.status}): ${String(statusPayload?.message || statusPayload?.error || 'unknown error').slice(0, 300)}`);
+      }
+      audioUrl = findAudioUrl(statusPayload);
+      const statusValue = (() => {
+        const walk = value => {
+          if (!value || typeof value !== 'object') return null;
+          for (const [key, child] of Object.entries(value)) {
+            if (/^(status|state)$/i.test(key) && typeof child === 'string') return child.toLowerCase();
+            const nested = walk(child);
+            if (nested) return nested;
+          }
+          return null;
+        };
+        return walk(statusPayload);
+      })();
+      if (statusValue) lastStatus = statusValue;
+      console.info('NovaStack voice job check', {
+        jobId, status: lastStatus, audioUrlReady: Boolean(audioUrl),
+        responseKeys: statusPayload && typeof statusPayload === 'object' ? Object.keys(statusPayload) : []
+      });
+      if (/^(failed|error|cancelled|canceled|rejected)$/i.test(lastStatus)) {
+        throw new Error(`NovaStack voice job ended with status: ${lastStatus}.`);
+      }
+      if (audioUrl) break;
+    }
+    if (!audioUrl) throw new Error(`NovaStack voice job did not return an audio URL within 120 seconds (last status: ${lastStatus}).`);
+  }
   if (typeof audioUrl !== 'string') {
     const keys = payload && typeof payload === 'object' ? Object.keys(payload).join(', ') : typeof payload;
-    throw new Error(`NovaStack response contained no recognised audio URL (top-level keys: ${keys || 'none'}).`);
+    throw new Error(`NovaStack response contained neither an audio URL nor a job ID (top-level keys: ${keys || 'none'}).`);
   }
 
   const parsedUrl = new URL(audioUrl);

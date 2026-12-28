@@ -12,11 +12,21 @@ export function getDatabasePool() {
     throw new Error('DATABASE_URL is missing. Add the Neon connection string to your environment.');
   }
 
+  const databaseUrl = new URL(process.env.DATABASE_URL);
+  // Prefer Neon's PgBouncer endpoint so concurrent WhatsApp auth-key reads/writes
+  // do not exhaust the small direct-connection pool.
+  databaseUrl.hostname = databaseUrl.hostname.replace(
+    /^(ep-[^.]+)(\.c-.*\.aws\.neon\.tech)$/,
+    (host, endpoint, suffix) => endpoint.endsWith('-pooler') ? host : `${endpoint}-pooler${suffix}`
+  );
+
   pool = new Pool({
-    connectionString: process.env.DATABASE_URL,
-    max: 5,
+    connectionString: databaseUrl.toString(),
+    max: 15,
     idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 10_000,
+    connectionTimeoutMillis: 20_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
     ssl: { rejectUnauthorized: true }
   });
 

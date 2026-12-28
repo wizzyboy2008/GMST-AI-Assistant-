@@ -1,7 +1,8 @@
 import 'dotenv/config';
 import Fastify from 'fastify';
 import { whatsapp } from './whatsapp/manager.js';
-import { checkDatabaseHealth } from './config/database.js';
+import { checkDatabaseHealth, getDatabasePool } from './config/database.js';
+import { dashboardPage } from './dashboard/page.js';
 
 const pairingPage = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#090909"><title>GMST • WhatsApp Link</title>
@@ -97,14 +98,59 @@ export function buildServer() {
   app.get('/health', async () => ({ ok: true, service: 'gmst-whatsapp-bot' }));
   app.get('/', async (_request, reply) => reply.type('text/html; charset=utf-8').send(pairingPage));
   app.get('/pair', async (_request, reply) => reply.type('text/html; charset=utf-8').send(pairingPage));
+  app.get('/dashboard', async (_request, reply) => reply.type('text/html; charset=utf-8').send(dashboardPage));
   app.addHook('preHandler', async (request, reply) => {
     const pathname = new URL(request.url, 'http://localhost').pathname;
-    if (pathname === '/health' || pathname === '/' || pathname === '/pair') return;
+    if (pathname === '/health' || pathname === '/' || pathname === '/pair' || pathname === '/dashboard') return;
     if (!pairingPassword) return reply.code(503).send({ error: 'Pairing password is not configured.' });
     if (request.headers.authorization !== `Bearer ${pairingPassword}`) return reply.code(401).send({ error: 'Incorrect password.' });
   });
   app.get('/api/status', async () => whatsapp.status());
   app.get('/api/health/database', async () => checkDatabaseHealth());
+  app.get('/api/dashboard/summary', async () => {
+    const db = getDatabasePool();
+    const result = await db.query(`
+      SELECT
+        (SELECT COUNT(*)::int FROM chats) AS chats,
+        (SELECT COUNT(*)::int FROM chats WHERE chat_type = 'group') AS groups,
+        (SELECT COUNT(*)::int FROM contacts) AS contacts,
+        (SELECT COUNT(*)::int FROM messages) AS messages,
+        (SELECT COUNT(*)::int FROM quizzes) AS quizzes,
+        (SELECT COUNT(*)::int FROM scheduled_jobs) AS jobs,
+        (SELECT COUNT(*)::int FROM chats WHERE chat_type = 'group' AND COALESCE(is_archived, false) = false) AS "activeGroups"
+    `);
+    const recent = await db.query(`
+      SELECT name, whatsapp_chat_jid AS jid, chat_type AS type, last_message_at AS "lastMessageAt"
+      FROM chats ORDER BY last_message_at DESC NULLS LAST LIMIT 6
+    `);
+    return { ...result.rows[0], whatsapp: whatsapp.status(), recentChats: recent.rows };
+  });
+  app.get('/api/dashboard/chats', async () => {
+    const db = getDatabasePool();
+    const result = await db.query(`
+      SELECT name, whatsapp_chat_jid AS jid, chat_type AS type,
+             COALESCE(unread_count, 0)::int AS unread, last_message_at AS "lastMessageAt"
+      FROM chats ORDER BY last_message_at DESC NULLS LAST LIMIT 100
+    `);
+    return { items: result.rows };
+  });
+  app.get('/api/dashboard/groups', async () => {
+    const db = getDatabasePool();
+    const result = await db.query(`
+      SELECT c.name, c.whatsapp_chat_jid AS jid,
+             COUNT(gp.id) FILTER (WHERE gp.removed_at IS NULL)::int AS participants,
+             COALESCE(gs.welcome_enabled, false) AS welcome,
+             COALESCE(gs.anti_link_enabled, false) AS "antiLink",
+             gs.updated_at AS "updatedAt"
+      FROM chats c
+      LEFT JOIN group_participants gp ON gp.chat_id = c.id
+      LEFT JOIN group_settings gs ON gs.chat_id = c.id
+      WHERE c.chat_type = 'group'
+      GROUP BY c.id, gs.chat_id
+      ORDER BY c.name NULLS LAST LIMIT 100
+    `);
+    return { items: result.rows };
+  });
   app.post('/api/whatsapp/connect', async (_request, reply) => {
     try { return await whatsapp.start(); } catch (error) { return reply.code(500).send({ error: error.message }); }
   });

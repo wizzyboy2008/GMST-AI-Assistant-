@@ -547,12 +547,10 @@ export async function handleIncomingMessage(sock, accountId, msg) {
     return;
   }
   if (prompt.startsWith('/')) {
-    const admin = await isGroupAdmin(sock, jid, stored.sender);
-    await sendAndStore(sock, accountId, jid, {
-      text: admin
-        ? 'Admin command received. The group administration command handlers are being added next.'
-        : 'Only current WhatsApp group admins can use admin commands.'
-    }, { quoted: msg });
+    const { handleGroupAdminCommand } = await import('./admin-commands.js');
+    await handleGroupAdminCommand(sock, stored, msg, prompt, async (reply) => {
+      await sendAndStore(sock, accountId, jid, { text: reply }, { quoted: msg });
+    });
     return;
   }
   if (/\b(?:create|make|prepare|set\s*up)\s+(?:a\s+)?quiz\b|\bquiz\s+(?:on|about)\b|\b(?:please\s+)?quiz\s+me\s+(?:on|about)\b/i.test(prompt)) {

@@ -7,10 +7,13 @@
     "node": ">=20"
   },
   "scripts": {
-    "test:redis": "node src/scripts/test-redis.js"
+    "test:redis": "node src/scripts/test-redis.js",
+    "test:neon": "node src/scripts/test-neon.js",
+    "test:infrastructure": "npm run test:redis && npm run test:neon"
   },
   "dependencies": {
     "dotenv": "^16.4.7",
-    "redis": "^5.10.0"
+    "redis": "^5.10.0",
+    "pg": "^8.13.1"
   }
 }

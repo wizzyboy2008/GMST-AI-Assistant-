@@ -153,7 +153,10 @@ async function openChat(id){
   selectedReply=null;selectedMentions=[];
   mentionParticipants=[];
   if(chat.type==='group'){
-   api('/api/dashboard/groups/'+encodeURIComponent(id)).then(groupData=>{mentionParticipants=groupData.participants||[]}).catch(()=>{});
+   api('/api/dashboard/groups/'+encodeURIComponent(id)).then(groupData=>{
+    mentionParticipants=(groupData.participants||[]).filter(p=>!p.removedAt&&p.jid);
+    updateMentionSuggestions();
+   }).catch(err=>{$('sendStatus').textContent='Could not load group participants: '+err.message});
   }
   $('sendText').addEventListener('input',()=>{setComposerAction();updateMentionSuggestions()});
   $('mentionSuggestions').addEventListener('click',e=>{
@@ -173,15 +176,21 @@ async function openChat(id){
    const message=d.items.find(item=>String(item.id)===row.dataset.messageId);if(message&&e.target.closest('.bubble-reply-action'))setReply(message);
   });
   let swipeStart=null;
-  $('chatMessages').addEventListener('touchstart',e=>{
-   const row=e.target.closest('.bubble-row');if(!row)return;
-   const touch=e.touches[0];swipeStart={id:row.dataset.messageId,x:touch.clientX,y:touch.clientY};
-  },{passive:true});
-  $('chatMessages').addEventListener('touchend',e=>{
-   if(!swipeStart)return;const touch=e.changedTouches[0],dx=touch.clientX-swipeStart.x,dy=touch.clientY-swipeStart.y;
-   if(dx>65&&Math.abs(dx)>Math.abs(dy)*1.35){const message=d.items.find(item=>String(item.id)===swipeStart.id);if(message)setReply(message);}
+  $('chatMessages').addEventListener('pointerdown',e=>{
+   const row=e.target.closest('.bubble-row');if(!row||e.pointerType==='mouse')return;
+   swipeStart={id:row.dataset.messageId,x:e.clientX,y:e.clientY};
+   try{row.setPointerCapture(e.pointerId)}catch{}
+  });
+  $('chatMessages').addEventListener('pointerup',e=>{
+   if(!swipeStart)return;
+   const dx=e.clientX-swipeStart.x,dy=e.clientY-swipeStart.y;
+   if(Math.abs(dx)>55&&Math.abs(dx)>Math.abs(dy)*1.25){
+    const message=d.items.find(item=>String(item.id)===swipeStart.id);
+    if(message)setReply(message);
+   }
    swipeStart=null;
-  },{passive:true});
+  });
+  $('chatMessages').addEventListener('pointercancel',()=>{swipeStart=null});
   $('chatMessages').addEventListener('contextmenu',e=>{
    const row=e.target.closest('.bubble-row');if(!row)return;
    const message=d.items.find(item=>String(item.id)===row.dataset.messageId);if(message){e.preventDefault();setReply(message);}

@@ -546,13 +546,6 @@ export async function handleIncomingMessage(sock, accountId, msg) {
     await sendAndStore(sock, accountId, jid, { text: `Please add your question after ${aiPrefix}.` }, { quoted: msg });
     return;
   }
-  if (prompt.startsWith('/')) {
-    const { handleGroupAdminCommand } = await import('./admin-commands.js');
-    await handleGroupAdminCommand(sock, stored, msg, prompt, async (reply) => {
-      await sendAndStore(sock, accountId, jid, { text: reply }, { quoted: msg });
-    });
-    return;
-  }
   if (/\b(?:create|make|prepare|set\s*up)\s+(?:a\s+)?quiz\b|\bquiz\s+(?:on|about)\b|\b(?:please\s+)?quiz\s+me\s+(?:on|about)\b/i.test(prompt)) {
     const controller = new AbortController();
     activeTasks.set(jid, controller);
@@ -591,7 +584,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
           outcomes.push('Could not complete that action: ' + toolError.message);
         }
       }
-      reply = outcomes.join('\\n');
+      reply = outcomes.join('\n');
     }
     if (!reply) reply = 'I could not determine a response. Please rephrase your request.';
     // Send the answer before waiting for the conversation-history write.

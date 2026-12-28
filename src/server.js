@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import Fastify from 'fastify';
+import { readFile } from 'node:fs/promises';
 import { whatsapp } from './whatsapp/manager.js';
 import { checkDatabaseHealth, getDatabasePool } from './config/database.js';
 import { dashboardPage } from './dashboard/page.js';
@@ -121,6 +122,10 @@ export function buildServer() {
   app.get('/health', async () => ({ ok: true, service: 'gmst-whatsapp-bot' }));
   app.get('/', async (_request, reply) => reply.type('text/html; charset=utf-8').send(pairingPage));
   app.get('/pair', async (_request, reply) => reply.type('text/html; charset=utf-8').send(pairingPage));
+  app.get('/dashboard.js', async (_request, reply) => {
+    reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    return reply.type('application/javascript; charset=utf-8').send(await readFile(new URL('./dashboard/client.js', import.meta.url), 'utf8'));
+  });
   app.get('/dashboard', async (request, reply) => {
     reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     reply.header('Pragma', 'no-cache');
@@ -135,7 +140,7 @@ export function buildServer() {
   });
   app.addHook('preHandler', async (request, reply) => {
     const pathname = new URL(request.url, 'http://localhost').pathname;
-    if (pathname === '/health' || pathname === '/' || pathname === '/pair' || pathname === '/dashboard' || pathname === '/api/dashboard/entry-ticket') {
+    if (pathname === '/health' || pathname === '/' || pathname === '/pair' || pathname === '/dashboard' || pathname === '/dashboard.js' || pathname === '/api/dashboard/entry-ticket') {
       if (pathname !== '/api/dashboard/entry-ticket') return;
     }
     if (!pairingPassword) return reply.code(503).send({ error: 'Pairing password is not configured.' });

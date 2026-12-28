@@ -195,35 +195,77 @@ async function applyAntiLink(sock, msg, stored, text) {
 }
 export async function welcomeParticipants(sock, groupJid, participants, accountId) {
   const metadata = await syncGroupMetadata(sock, groupJid);
-  const settings = await db().query(
+  const result = await db().query(
     'SELECT welcome_enabled,welcome_message,rules_message FROM group_settings WHERE chat_id=$1',
     [metadata.chatId]
   );
-  if (!settings.rowCount || !settings.rows[0].welcome_enabled) return;
-  const config = settings.rows[0];
-  for (const participant of participants) {
-    const jid = typeof participant === 'string' ? participant : participant.id;
-    if (!jid) continue;
-    const mention = `@${jid.split('@')[0].split(':')[0]}`;
-    const template = config.welcome_message ||
-      'Welcome to GMST! 🎓 We are glad to have you here. Please read the group rules and stay active.';
-    const message = template.replaceAll('{mention}', mention).replaceAll('{group}', metadata.subject || 'GMST');
-    const text = config.rules_message ? `${message}
+  if (!result.rowCount || !result.rows[0].welcome_enabled) return;
+  const config = result.rows[0];
+  const jids = [...new Set((participants || [])
+    .map(participant => typeof participant === 'string' ? participant : participant?.id)
+    .filter(Boolean))];
+  if (!jids.length) return;
+
+  const mentions = jids.map(jid => `@${jid.split('@')[0].split(':')[0]}`);
+  const defaultTemplate = 'Welcome {mentions} to {group}! 🎓 We are glad to have you here. Please read the group rules and stay active.';
+  const template = config.welcome_message || defaultTemplate;
+  const message = template
+    .replaceAll('{mentions}', mentions.join(' '))
+    .replaceAll('{mention}', mentions.join(' '))
+    .replaceAll('{group}', metadata.subject || 'GMST')
+    .replaceAll('{count}', String(jids.length));
+  const text = config.rules_message ? `${message}
 
 Group rules:
 ${config.rules_message}` : message;
-    try {
-      await sendAndStore(sock, accountId, groupJid, { text, mentions: [jid] });
-      await db().query(
-        "INSERT INTO welcome_events (chat_id,participant_jid,status) VALUES ($1,$2,'sent')",
-        [metadata.chatId, jid]
-      );
-    } catch (error) {
-      await db().query(
-        "INSERT INTO welcome_events (chat_id,participant_jid,status,error_message) VALUES ($1,$2,'failed',$3)",
-        [metadata.chatId, jid, error.message.slice(0,500)]
-      ).catch(() => {});
-    }
+
+  const stopComposing = await startComposing(sock, groupJid);
+  try {
+    await sendAndStore(sock, accountId, groupJid, { text, mentions: jids });
+    await Promise.all(jids.map(jid => db().query(
+      "INSERT INTO welcome_events (chat_id,participant_jid,status) VALUES ($1,$2,'sent')",
+      [metadata.chatId, jid]
+    )));
+  } catch (error) {
+    await Promise.all(jids.map(jid => db().query(
+      "INSERT INTO welcome_events (chat_id,participant_jid,status,error_message) VALUES ($1,$2,'failed',$3)",
+      [metadata.chatId, jid, error.message.slice(0,500)]
+    ).catch(() => {})));
+    console.error('Group welcome message failed:', error.message);
+  } finally {
+    await stopComposing();
+  }
+}
+
+export async function goodbyeParticipants(sock, groupJid, participants, accountId) {
+  const metadata = await syncGroupMetadata(sock, groupJid);
+  const result = await db().query(
+    'SELECT settings FROM group_settings WHERE chat_id=$1',
+    [metadata.chatId]
+  );
+  const settings = result.rows[0]?.settings || {};
+  if (settings.goodbye_enabled === false) return;
+  const jids = [...new Set((participants || [])
+    .map(participant => typeof participant === 'string' ? participant : participant?.id)
+    .filter(Boolean))];
+  if (!jids.length) return;
+
+  const mentions = jids.map(jid => `@${jid.split('@')[0].split(':')[0]}`);
+  const template = settings.goodbye_message ||
+    'Goodbye {mentions}. Thanks for being part of {group}! We wish you all the best.';
+  const text = template
+    .replaceAll('{mentions}', mentions.join(' '))
+    .replaceAll('{mention}', mentions.join(' '))
+    .replaceAll('{group}', metadata.subject || 'GMST')
+    .replaceAll('{count}', String(jids.length));
+
+  const stopComposing = await startComposing(sock, groupJid);
+  try {
+    await sendAndStore(sock, accountId, groupJid, { text, mentions: jids });
+  } catch (error) {
+    console.error('Group goodbye message failed:', error.message);
+  } finally {
+    await stopComposing();
   }
 }
 async function loadAIHistory(chatId) {

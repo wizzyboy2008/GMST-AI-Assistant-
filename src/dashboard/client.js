@@ -29,6 +29,28 @@ setHead('WhatsApp connection','Connection state and database health.');const s=a
 }
 }catch(e){if(e.message.includes('Incorrect password')||e.message.includes('Unauthorized')){window.location.replace('/pair');return}$('content').innerHTML='<div class="notice">Could not load this view: '+esc(e.message)+'</div>'}
 }
+function renderChatMessage(m,chat){
+ const time=m.sentAt?new Date(m.sentAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'';
+ const sender=!m.fromMe&&chat.type==='group'?'<div class="bubble-sender">'+esc(m.senderName||m.sender||'Participant')+'</div>':'';
+ const caption=m.caption||((m.type==='image'||m.type==='video'||m.type==='audio'||m.type==='file')?'':m.body||'');
+ let media='';
+ if(m.mediaUrl&&m.type==='image') media='<button class="chat-media-open" type="button" data-image-viewer="'+esc(m.mediaUrl)+'" aria-label="View image"><img class="chat-media-thumb" src="'+esc(m.mediaUrl)+'" alt="'+esc(m.fileName||'Image')+'" loading="lazy"></button>';
+ else if(m.mediaUrl&&m.type==='video') media='<video class="chat-media-video" controls preload="metadata" src="'+esc(m.mediaUrl)+'"></video>';
+ else if(m.mediaUrl&&m.type==='audio') media='<audio class="chat-media-audio" controls preload="metadata" src="'+esc(m.mediaUrl)+'"></audio>';
+ else if(m.mediaUrl&&m.type==='file') media='<a class="chat-media-file" href="'+esc(m.mediaUrl)+'">'+esc(m.fileName||'Download attachment')+'</a>';
+ else if(m.type==='image'||m.type==='video'||m.type==='audio'||m.type==='file') media='<div class="chat-media-missing">'+esc(m.body||'Attachment unavailable')+'</div>';
+ return '<div class="bubble-row '+(m.fromMe?'mine':'')+'"><div class="bubble">'+sender+media+(caption?'<div class="bubble-caption">'+esc(caption)+'</div>':'')+'<div class="bubble-time">'+esc(time)+(m.fromMe?' ✓':'')+'</div></div></div>';
+}
+function closeImageViewer(){document.getElementById('gmstImageViewer')?.remove()}
+function showImageViewer(url){
+ closeImageViewer();
+ const layer=document.createElement('div');layer.id='gmstImageViewer';layer.className='image-viewer-overlay';
+ layer.innerHTML='<button type="button" class="image-viewer-close" aria-label="Close image">×</button><img class="image-viewer-image" src="'+esc(url)+'" alt="Full size image">';
+ layer.addEventListener('click',e=>{if(e.target===layer||e.target.closest('.image-viewer-close'))closeImageViewer()});
+ document.body.appendChild(layer);
+}
+document.addEventListener('click',e=>{const trigger=e.target.closest('[data-image-viewer]');if(trigger){e.preventDefault();showImageViewer(trigger.dataset.imageViewer)}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeImageViewer()});
 let selectedAttachment = null;
 let activeRecorder = null;
 async function fileAsBase64(file){
@@ -89,7 +111,7 @@ async function openChat(id){
  try{
   const d=await api('/api/dashboard/chats/'+encodeURIComponent(id)+'/messages');
   const chat=(window.gmstChatItems||[]).find(x=>x.id===id)||{};const name=chat.name||chat.jid||'Conversation';
-  $('chatWindow').innerHTML='<header class="chat-head"><button class="btn secondary chat-back" id="backChatList">←</button>'+(chat.profilePictureUrl?'<img class="avatar small" src="'+esc(chat.profilePictureUrl)+'" alt="">':'<div class="avatar small">'+esc(name.slice(0,1).toUpperCase())+'</div>')+'<button class="chat-profile-trigger" type="button" id="openChatInfo"><span class="chat-head-name">'+esc(name)+'</span><span class="chat-head-sub">'+esc(chat.type==='group'?'WhatsApp group':chat.jid||'WhatsApp conversation')+'</span></button></header><div class="chat-messages" id="chatMessages">'+(d.items.map(m=>'<div class="bubble-row '+(m.fromMe?'mine':'')+'"><div class="bubble">'+(!m.fromMe&&chat.type==='group'?'<div class="bubble-sender">'+esc(m.senderName||m.sender||'Participant')+'</div>':'')+esc(m.body||'['+m.type+']')+'<div class="bubble-time">'+esc(m.sentAt?new Date(m.sentAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'')+(m.fromMe?' ✓':'')+'</div></div></div>').join('')||'<div class="chat-empty">No messages stored for this conversation yet.</div>')+'</div><form class="chat-compose" id="sendForm"><input id="attachmentInput" type="file" hidden accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.txt"><button class="composer-attach" type="button" id="attachButton" aria-label="Attach file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8.5 12.5 7.2-7.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><textarea class="control" id="sendText" rows="1" maxlength="4000" placeholder="Message"></textarea><button class="composer-action" id="composerAction" type="button" aria-label="Record voice note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19 11a7 7 0 0 1-14 0M12 18v4m-4 0h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><span class="muted" id="sendStatus"></span><div class="attachment-preview" id="attachmentPreview"></div></form>';
+  $('chatWindow').innerHTML='<header class="chat-head"><button class="btn secondary chat-back" id="backChatList">←</button>'+(chat.profilePictureUrl?'<img class="avatar small" src="'+esc(chat.profilePictureUrl)+'" alt="">':'<div class="avatar small">'+esc(name.slice(0,1).toUpperCase())+'</div>')+'<button class="chat-profile-trigger" type="button" id="openChatInfo"><span class="chat-head-name">'+esc(name)+'</span><span class="chat-head-sub">'+esc(chat.type==='group'?'WhatsApp group':chat.jid||'WhatsApp conversation')+'</span></button></header><div class="chat-messages" id="chatMessages">'+(d.items.map(m=>renderChatMessage(m,chat)).join('')||'<div class="chat-empty">No messages stored for this conversation yet.</div>')+'</div><form class="chat-compose" id="sendForm"><input id="attachmentInput" type="file" hidden accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.txt"><button class="composer-attach" type="button" id="attachButton" aria-label="Attach file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8.5 12.5 7.2-7.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><textarea class="control" id="sendText" rows="1" maxlength="4000" placeholder="Message"></textarea><button class="composer-action" id="composerAction" type="button" aria-label="Record voice note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19 11a7 7 0 0 1-14 0M12 18v4m-4 0h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><span class="muted" id="sendStatus"></span><div class="attachment-preview" id="attachmentPreview"></div></form>';
   $('sendText').addEventListener('input',setComposerAction);
   $('attachButton').addEventListener('click',()=>$('attachmentInput').click());
   $('attachmentInput').addEventListener('change',e=>{

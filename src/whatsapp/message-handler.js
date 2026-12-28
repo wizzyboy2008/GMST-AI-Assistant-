@@ -80,7 +80,7 @@ export async function syncGroupMetadata(sock, groupJid) {
     );
     const chatId = chat.rows[0].id;
     await client.query(
-      'INSERT INTO group_settings (chat_id) VALUES ($1) ON CONFLICT (chat_id) DO NOTHING',
+      'INSERT INTO group_settings (chat_id,anti_link_enabled,delete_links_immediately,warn_before_sanction) VALUES ($1,true,true,false) ON CONFLICT (chat_id) DO NOTHING',
       [chatId]
     );
     for (const participant of metadata.participants || []) {
@@ -111,6 +111,84 @@ async function isGroupAdmin(sock, groupJid, senderJid) {
     const participant = metadata.participants.find(p => p.id === senderJid || p.lid === senderJid);
     return Boolean(participant?.admin || participant?.superadmin);
   } catch { return false; }
+}
+function extractLinks(text) {
+  return (text.match(/(?:https?:\/\/|www\.)[^\s<>()]+/gi) || [])
+    .map(raw => {
+      try { return new URL(raw.startsWith('www.') ? `https://${raw}` : raw).hostname.toLowerCase().replace(/^www\./, ''); }
+      catch { return null; }
+    }).filter(Boolean);
+}
+async function applyAntiLink(sock, msg, stored, text) {
+  if (!text || !stored.sender) return false;
+  const links = extractLinks(text);
+  if (!links.length) return false;
+  const settings = await db().query(
+    'SELECT anti_link_enabled,delete_links_immediately,allowed_domains FROM group_settings WHERE chat_id=$1',
+    [stored.chatId]
+  );
+  if (!settings.rowCount || !settings.rows[0].anti_link_enabled) return false;
+  const allowed = new Set((settings.rows[0].allowed_domains || []).map(x => String(x).toLowerCase().replace(/^www\./, '')));
+  if (links.every(host => [...allowed].some(domain => host === domain || host.endsWith(`.${domain}`)))) return false;
+
+  const admin = await isGroupAdmin(sock, stored.jid, stored.sender);
+  if (admin) return false;
+  let action = 'delete_failed';
+  try {
+    await sock.sendMessage(stored.jid, { delete: msg.key });
+    action = 'deleted';
+  } catch (error) {
+    console.error('Anti-link delete failed:', error.message);
+  }
+
+  try {
+    const metadata = await sock.groupMetadata(stored.jid);
+    const botJid = sock.user?.id;
+    const bot = metadata.participants.find(p => p.id === botJid || p.lid === botJid);
+    if (bot?.admin || bot?.superadmin) {
+      await sock.groupParticipantsUpdate(stored.jid, [stored.sender], 'remove');
+      action = 'deleted_and_removed';
+    }
+  } catch (error) {
+    console.error('Anti-link participant removal failed:', error.message);
+  }
+  await db().query(
+    `INSERT INTO moderation_violations
+      (chat_id,offender_jid,violation_type,action_taken,status,details)
+     VALUES ($1,$2,'link', $3,'recorded',$4::jsonb)`,
+    [stored.chatId, stored.sender, action, JSON.stringify({ hosts: links })]
+  );
+  return true;
+}
+async function welcomeParticipants(sock, groupJid, participants) {
+  const metadata = await syncGroupMetadata(sock, groupJid);
+  const settings = await db().query(
+    'SELECT welcome_enabled,welcome_message,rules_message FROM group_settings WHERE chat_id=$1',
+    [metadata.chatId]
+  );
+  if (!settings.rowCount || !settings.rows[0].welcome_enabled) return;
+  const config = settings.rows[0];
+  for (const participant of participants) {
+    const jid = typeof participant === 'string' ? participant : participant.id;
+    if (!jid) continue;
+    const mention = `@${jid.split('@')[0].split(':')[0]}`;
+    const template = config.welcome_message ||
+      'Welcome to GMST! 🎓 We are glad to have you here. Please read the group rules and stay active.';
+    const message = template.replaceAll('{mention}', mention).replaceAll('{group}', metadata.subject || 'GMST');
+    const text = config.rules_message ? `${message}\n\nGroup rules:\n${config.rules_message}` : message;
+    try {
+      await sock.sendMessage(groupJid, { text, mentions: [jid] });
+      await db().query(
+        "INSERT INTO welcome_events (chat_id,participant_jid,status) VALUES ($1,$2,'sent')",
+        [metadata.chatId, jid]
+      );
+    } catch (error) {
+      await db().query(
+        "INSERT INTO welcome_events (chat_id,participant_jid,status,error_message) VALUES ($1,$2,'failed',$3)",
+        [metadata.chatId, jid, error.message.slice(0,500)]
+      ).catch(() => {});
+    }
+  }
 }
 async function loadAIHistory(chatId) {
   const result = await db().query(
@@ -162,7 +240,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
     return;
   }
 
-  if (!text.trim().toLowerCase().startsWith(aiPrefix.toLowerCase())) return;
+  if (await applyAntiLink(sock, msg, stored, text)) return;\n  if (!text.trim().toLowerCase().startsWith(aiPrefix.toLowerCase())) return;
   const prompt = text.trim().slice(aiPrefix.length).trim();
   if (!prompt) {
     await sock.sendMessage(jid, { text: `Please add your question after ${aiPrefix}.` }, { quoted: msg });

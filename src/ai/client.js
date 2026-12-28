@@ -58,7 +58,7 @@ export async function transcribeAudio(buffer, filename = 'voice-note.ogg', mimeT
 
 export async function searchLiveWeb(query, maxResults = 5) {
   if (!process.env.XKIRO_API_KEY) throw new Error('XKIRO_API_KEY is not configured.');
-  const base = (process.env.XKIRO_BASE_URL || 'https://api.xkiro.com/v1').replace(/\\/$/, '');
+  const base = (process.env.XKIRO_BASE_URL || 'https://api.xkiro.com/v1').replace(/\/$/, '');
   const response = await fetch(base + '/search', {
     method: 'POST',
     headers: { Authorization: `Bearer ${process.env.XKIRO_API_KEY}`, 'Content-Type': 'application/json' },

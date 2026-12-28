@@ -822,11 +822,11 @@ export async function handleIncomingMessage(sock, accountId, msg) {
       type: 'function',
       function: {
         name: 'create_file',
-        description: 'Create and send a finished file to the WhatsApp chat. Use only when the user explicitly asks you to create, make, prepare, export or generate a file/document/presentation/spreadsheet. Author the actual content and design, then provide it in the format-specific structure. PDF, DOCX, TXT, Markdown and HTML take content as text. CSV and XLSX require content as a JSON array of row objects. PPTX requires content as a JSON array of slides, each with title and bullets. Supported formats: pdf, docx, xlsx, pptx, csv, txt, md, html.',
+        description: 'Create and send a finished file to the WhatsApp chat. Use only when the user explicitly asks you to create, make, prepare, export or generate a file/document/presentation/spreadsheet. Author the actual content and design, then provide it in the format-specific structure. PDF, DOCX, TXT, Markdown and HTML take content as text. CSV and XLSX require content as a JSON array of row objects. PPTX requires content as a JSON array of slides, each with title and bullets. Supported formats: pdf, docx, xlsx, pptx, csv, txt, md, html, json, svg.',
         parameters: {
           type: 'object',
           properties: {
-            format: { type: 'string', enum: ['pdf','docx','xlsx','pptx','csv','txt','md','html'] },
+            format: { type: 'string', enum: ['pdf','docx','xlsx','pptx','csv','txt','md','html','json','svg'] },
             filename: { type: 'string', description: 'Short filename without path.' },
             title: { type: 'string' },
             content: { oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'object' } }] }

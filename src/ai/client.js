@@ -1,5 +1,13 @@
 import 'dotenv/config';
 import OpenAI, { toFile } from 'openai';
+import ffmpegPath from 'ffmpeg-static';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+const execFileAsync = promisify(execFile);
 
 let client;
 function getClient() {
@@ -13,9 +21,20 @@ function getClient() {
 
 export async function transcribeAudio(buffer, filename = 'voice-note.ogg', mimeType = 'audio/ogg') {
   const model = process.env.XKIRO_TRANSCRIPTION_MODEL || 'openai/gpt-4o-mini-transcribe';
-  const file = await toFile(buffer, filename, { type: mimeType });
-  const result = await getClient().audio.transcriptions.create({ file, model });
-  return String(result?.text || '').trim();
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'gmst-audio-'));
+  try {
+    const inputPath = path.join(tempDir, 'incoming-audio');
+    const outputPath = path.join(tempDir, 'voice-note.mp3');
+    await writeFile(inputPath, buffer);
+    if (!ffmpegPath) throw new Error('Audio conversion is unavailable on this host.');
+    await execFileAsync(ffmpegPath, ['-y', '-i', inputPath, '-vn', '-ar', '16000', '-ac', '1', outputPath], { timeout: 30000 });
+    const converted = await readFile(outputPath);
+    const file = await toFile(converted, 'voice-note.mp3', { type: 'audio/mpeg' });
+    const result = await getClient().audio.transcriptions.create({ file, model });
+    return String(result?.text || '').trim();
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
 }
 
 export async function generateAIReply(text, history = [], options = {}) {

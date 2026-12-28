@@ -81,7 +81,7 @@ export class WhatsAppManager {
           this.scheduleReconnect();
         }
       });
-      sock.ev.on('groups.upsert', async (groups) => {\n        for (const group of groups) {\n          try { await syncGroupMetadata(sock, group.id); }\n          catch (error) { console.error('Group metadata sync failed:', error.message); }\n        }\n      });\n      sock.ev.on('group-participants.update', async ({ id }) => {\n        try { await syncGroupMetadata(sock, id); }\n        catch (error) { console.error('Group participant sync failed:', error.message); }\n      });\n      sock.ev.on('messages.upsert', async ({ type, messages }) => {
+      sock.ev.on('group-participants.update', async (event) => {\n        try {\n          await syncGroupMetadata(sock, event.id);\n          if (event.action === 'add') {\n            const { welcomeParticipants } = await import('./message-handler.js');\n            await welcomeParticipants(sock, event.id, event.participants || []);\n          }\n        } catch (error) { console.error('Group participant event failed:', error.message); }\n      });\n      sock.ev.on('groups.upsert', async (groups) => {\n        for (const group of groups) {\n          try { await syncGroupMetadata(sock, group.id); }\n          catch (error) { console.error('Group metadata sync failed:', error.message); }\n        }\n      });\n      sock.ev.on('messages.upsert', async ({ type, messages }) => {
         if (type !== 'notify') return;
         for (const message of messages) {
           try { await handleIncomingMessage(sock, this.account.id, message); }

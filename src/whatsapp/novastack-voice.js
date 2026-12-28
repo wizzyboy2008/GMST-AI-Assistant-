@@ -152,8 +152,22 @@ export async function generateNovaStackVoice(text) {
             try {
               const parsed = new URL(child.trim());
               return { type: 'string', protocol: parsed.protocol, hostname: parsed.hostname, hasPath: Boolean(parsed.pathname && parsed.pathname !== '/') };
-            } catch {
-              return { type: 'string', validUrl: false, length: child.length };
+            } catch (error) {
+              // Show a redacted preview so malformed provider values can be diagnosed
+              // without exposing signed query parameters or credentials.
+              const preview = child.trim()
+                .replace(/([?&][^=&#]+=)[^&]*/g, '$1[redacted]')
+                .replace(/(Bearer\\s+)[^\\s]+/ig, '$1[redacted]')
+                .slice(0, 180);
+              return {
+                type: 'string',
+                validUrl: false,
+                length: child.length,
+                trimmedLength: child.trim().length,
+                startsWithHttp: /^https?:\\/\\//i.test(child.trim()),
+                preview: JSON.stringify(preview),
+                parseError: error?.message || 'URL parse failed'
+              };
             }
           }
           return { type: child === null ? 'null' : Array.isArray(child) ? 'array' : typeof child,

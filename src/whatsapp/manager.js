@@ -3,7 +3,7 @@ import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion } from '@whis
 import { Boom } from '@hapi/boom';
 import QRCode from 'qrcode';
 import { resolveWhatsAppAccount, loadAuthState, markAccountStatus, purgeAuthState } from './auth-store.js';
-import { handleIncomingMessage } from './message-handler.js';
+import { handleIncomingMessage, syncGroupMetadata } from './message-handler.js';
 
 export class WhatsAppManager {
   constructor() {
@@ -81,7 +81,7 @@ export class WhatsAppManager {
           this.scheduleReconnect();
         }
       });
-      sock.ev.on('messages.upsert', async ({ type, messages }) => {
+      sock.ev.on('groups.upsert', async (groups) => {\n        for (const group of groups) {\n          try { await syncGroupMetadata(sock, group.id); }\n          catch (error) { console.error('Group metadata sync failed:', error.message); }\n        }\n      });\n      sock.ev.on('group-participants.update', async ({ id }) => {\n        try { await syncGroupMetadata(sock, id); }\n        catch (error) { console.error('Group participant sync failed:', error.message); }\n      });\n      sock.ev.on('messages.upsert', async ({ type, messages }) => {
         if (type !== 'notify') return;
         for (const message of messages) {
           try { await handleIncomingMessage(sock, this.account.id, message); }

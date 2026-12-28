@@ -268,7 +268,7 @@ export function buildServer() {
     );
     if (!result.rowCount) return reply.code(404).send({ error: 'Media not found.' });
     const item = result.rows[0];
-    const inline = String(item.mime_type || '').startsWith('image/') || String(item.mime_type || '').startsWith('audio/');
+    const inline = ['image/','audio/','video/'].some(prefix => String(item.mime_type || '').startsWith(prefix));
     reply.header('Content-Type', item.mime_type || 'application/octet-stream');
     reply.header('Content-Disposition', (inline ? 'inline' : 'attachment') + '; filename="' + String(item.original_filename || 'attachment').replace(/["\\\r\n]/g, '_') + '"');
     reply.header('Cache-Control', 'private, max-age=3600');

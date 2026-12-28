@@ -39,6 +39,7 @@ document.addEventListener('DOMContentLoaded',function(){
 </script>
 <script>
 (function(){
+window.__gmstDashboardBooted=true;
 const $=id=>document.getElementById(id);let token='';let current='overview';let selectedChat=null;let selectedGroup=null;let selectedGroupData=null;
 function showApp(){$('app').classList.remove('hidden')}
 async function api(path,method,body){const headers={};if(body!==undefined)headers['Content-Type']='application/json';const r=await fetch(path,{method:method||'GET',credentials:'same-origin',headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store'});const d=await r.json().catch(()=>({error:'Unreadable server response'}));if(!r.ok)throw new Error(d.error||'Request failed');return d}

@@ -31,6 +31,9 @@ setHead('WhatsApp connection','Connection state and database health.');const s=a
 }
 let gmstMediaGallery = [];
 let gmstMediaIndex = 0;
+let selectedReply = null;
+let selectedMentions = [];
+let mentionParticipants = [];
 function renderChatMessage(m,chat){
  const time=m.sentAt?new Date(m.sentAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'';
  const sender=!m.fromMe&&chat.type==='group'?'<div class="bubble-sender">'+esc(m.senderName||m.sender||'Participant')+'</div>':'';
@@ -42,7 +45,8 @@ function renderChatMessage(m,chat){
  else if(m.mediaUrl&&m.type==='audio') media='<button class="chat-media-audio-open" type="button" data-media-index="'+idx+'">♫ '+esc(m.fileName||'Voice note')+' · Play</button>';
  else if(m.mediaUrl&&m.type==='file') media='<button class="chat-media-file-open" type="button" data-media-index="'+idx+'">▤ '+esc(m.fileName||'Open attachment')+'</button>';
  else if(m.type==='image'||m.type==='video'||m.type==='audio'||m.type==='file') media='<div class="chat-media-missing">'+esc(m.body||'Attachment unavailable')+'</div>';
- return '<div class="bubble-row '+(m.fromMe?'mine':'')+'"><div class="bubble">'+sender+media+(caption?'<div class="bubble-caption">'+esc(caption)+'</div>':'')+'<div class="bubble-time">'+esc(time)+(m.fromMe?' ✓':'')+'</div></div></div>';
+ const quote=m.quotedMessageId?'<div class="bubble-quoted"><strong>'+esc(m.quotedSenderName||'Reply')+'</strong><span>'+esc(m.quotedMessageBody||'Original message')+'</span></div>':'';
+ return '<div class="bubble-row '+(m.fromMe?'mine':'')+'" data-message-id="'+esc(m.id)+'"><div class="bubble">'+sender+quote+media+(caption?'<div class="bubble-caption">'+esc(caption)+'</div>':'')+'<div class="bubble-time">'+esc(time)+(m.fromMe?' ✓':'')+'</div></div></div>';
 }
 function closeMediaViewer(){document.getElementById('gmstMediaViewer')?.remove()}
 function showMediaViewer(index){
@@ -77,8 +81,30 @@ function setComposerAction(){
 }
 async function sendComposerPayload(payload){
  const status=$('sendStatus');status.textContent='Sending…';
- try{await api('/api/dashboard/chats/'+encodeURIComponent(selectedChat)+'/messages','POST',payload);status.textContent='Sent';selectedAttachment=null;await openChat(selectedChat)}
- catch(err){status.textContent=err.message}
+ try{
+  if(selectedReply)payload.quotedMessageId=selectedReply.id;
+  if(selectedMentions.length)payload.mentions=selectedMentions;
+  await api('/api/dashboard/chats/'+encodeURIComponent(selectedChat)+'/messages','POST',payload);
+  status.textContent='Sent';selectedAttachment=null;selectedReply=null;selectedMentions=[];await openChat(selectedChat)
+ }catch(err){status.textContent=err.message}
+}
+function setReply(message){
+ if(!message)return;
+ selectedReply=message;
+ const preview=$('replyPreview');
+ if(preview){preview.innerHTML='<div><strong>Replying to '+esc(message.senderName|| (message.fromMe?'You':'Participant'))+'</strong><span>'+esc(message.caption||message.body||({image:'[Image]',video:'[Video]',audio:'[Voice note]',file:'[File]'}[message.type]||'[Message]'))+'</span></div><button type="button" id="cancelReply" aria-label="Cancel reply">×</button>';preview.classList.add('visible');}
+ $('sendText')?.focus();
+}
+function clearReply(){selectedReply=null;const p=$('replyPreview');if(p){p.classList.remove('visible');p.innerHTML='';}}
+function updateMentionSuggestions(){
+ const input=$('sendText'), box=$('mentionSuggestions');
+ if(!input||!box)return;
+ const cursor=input.selectionStart, before=input.value.slice(0,cursor), match=before.match(/(?:^|\\s)@([\\w.]*)$/);
+ if(!match||!mentionParticipants.length){box.classList.remove('visible');box.innerHTML='';return;}
+ const query=match[1].toLowerCase();
+ const matches=mentionParticipants.filter(p=>(p.name||p.jid||'').toLowerCase().includes(query)||(p.jid||'').split('@')[0].includes(query)).slice(0,8);
+ box.innerHTML=matches.map(p=>'<button type="button" class="mention-option" data-mention-jid="'+esc(p.jid)+'" data-mention-name="'+esc(p.name||p.jid)+'"><strong>'+esc(p.name||p.jid)+'</strong><small>'+esc((p.jid||'').split('@')[0])+'</small></button>').join('');
+ box.classList.toggle('visible',matches.length>0);
 }
 async function startVoiceRecording(){
  if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder){$('sendStatus').textContent='Voice recording is not supported in this browser.';return}
@@ -123,8 +149,43 @@ async function openChat(id){
  try{
   const d=await api('/api/dashboard/chats/'+encodeURIComponent(id)+'/messages');
   gmstMediaGallery=d.items.filter(m=>m.mediaUrl&&['image','video','audio','file'].includes(m.type));const chat=(window.gmstChatItems||[]).find(x=>x.id===id)||{};const name=chat.name||chat.jid||'Conversation';
-  $('chatWindow').innerHTML='<header class="chat-head"><button class="btn secondary chat-back" id="backChatList">←</button>'+(chat.profilePictureUrl?'<img class="avatar small" src="'+esc(chat.profilePictureUrl)+'" alt="">':'<div class="avatar small">'+esc(name.slice(0,1).toUpperCase())+'</div>')+'<button class="chat-profile-trigger" type="button" id="openChatInfo"><span class="chat-head-name">'+esc(name)+'</span><span class="chat-head-sub">'+esc(chat.type==='group'?'WhatsApp group':chat.jid||'WhatsApp conversation')+'</span></button></header><div class="chat-messages" id="chatMessages">'+(d.items.map(m=>renderChatMessage(m,chat)).join('')||'<div class="chat-empty">No messages stored for this conversation yet.</div>')+'</div><form class="chat-compose" id="sendForm"><input id="attachmentInput" type="file" hidden accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.txt"><button class="composer-attach" type="button" id="attachButton" aria-label="Attach file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8.5 12.5 7.2-7.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><textarea class="control" id="sendText" rows="1" maxlength="4000" placeholder="Message"></textarea><button class="composer-action" id="composerAction" type="button" aria-label="Record voice note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19 11a7 7 0 0 1-14 0M12 18v4m-4 0h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><span class="muted" id="sendStatus"></span><div class="attachment-preview" id="attachmentPreview"></div></form>';
-  $('sendText').addEventListener('input',setComposerAction);
+  $('chatWindow').innerHTML='<header class="chat-head"><button class="btn secondary chat-back" id="backChatList">←</button>'+(chat.profilePictureUrl?'<img class="avatar small" src="'+esc(chat.profilePictureUrl)+'" alt="">':'<div class="avatar small">'+esc(name.slice(0,1).toUpperCase())+'</div>')+'<button class="chat-profile-trigger" type="button" id="openChatInfo"><span class="chat-head-name">'+esc(name)+'</span><span class="chat-head-sub">'+esc(chat.type==='group'?'WhatsApp group':chat.jid||'WhatsApp conversation')+'</span></button></header><div class="chat-messages" id="chatMessages">'+(d.items.map(m=>renderChatMessage(m,chat)).join('')||'<div class="chat-empty">No messages stored for this conversation yet.</div>')+'</div><form class="chat-compose" id="sendForm"><input id="attachmentInput" type="file" hidden accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.txt"><button class="composer-attach" type="button" id="attachButton" aria-label="Attach file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8.5 12.5 7.2-7.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><textarea class="control" id="sendText" rows="1" maxlength="4000" placeholder="Message"></textarea><div class="reply-preview" id="replyPreview"></div><div class="mention-suggestions" id="mentionSuggestions"></div><button class="composer-action" id="composerAction" type="button" aria-label="Record voice note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M19 11a7 7 0 0 1-14 0M12 18v4m-4 0h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><span class="muted" id="sendStatus"></span><div class="attachment-preview" id="attachmentPreview"></div></form>';
+  selectedReply=null;selectedMentions=[];
+  mentionParticipants=[];
+  if(chat.type==='group'){
+   api('/api/dashboard/groups/'+encodeURIComponent(id)).then(groupData=>{mentionParticipants=groupData.participants||[]}).catch(()=>{});
+  }
+  $('sendText').addEventListener('input',()=>{setComposerAction();updateMentionSuggestions()});
+  $('mentionSuggestions').addEventListener('click',e=>{
+   const option=e.target.closest('[data-mention-jid]');if(!option)return;
+   const jid=option.dataset.mentionJid, name=option.dataset.mentionName||jid, input=$('sendText');
+   const cursor=input.selectionStart, before=input.value.slice(0,cursor), after=input.value.slice(cursor);
+   const start=before.lastIndexOf('@');if(start<0)return;
+   const tag='@'+jid.split('@')[0]+' ';
+   input.value=before.slice(0,start)+tag+after;
+   if(!selectedMentions.includes(jid))selectedMentions.push(jid);
+   input.focus();const next=start+tag.length;input.setSelectionRange(next,next);
+   $('mentionSuggestions').classList.remove('visible');$('mentionSuggestions').innerHTML='';setComposerAction();
+  });
+  $('replyPreview').addEventListener('click',e=>{if(e.target.id==='cancelReply')clearReply()});
+  $('chatMessages').addEventListener('click',e=>{
+   const row=e.target.closest('.bubble-row');if(!row||e.target.closest('[data-media-index]'))return;
+   const message=d.items.find(item=>String(item.id)===row.dataset.messageId);if(message&&e.target.closest('.bubble-reply-action'))setReply(message);
+  });
+  let swipeStart=null;
+  $('chatMessages').addEventListener('touchstart',e=>{
+   const row=e.target.closest('.bubble-row');if(!row)return;
+   const touch=e.touches[0];swipeStart={id:row.dataset.messageId,x:touch.clientX,y:touch.clientY};
+  },{passive:true});
+  $('chatMessages').addEventListener('touchend',e=>{
+   if(!swipeStart)return;const touch=e.changedTouches[0],dx=touch.clientX-swipeStart.x,dy=touch.clientY-swipeStart.y;
+   if(dx>65&&Math.abs(dx)>Math.abs(dy)*1.35){const message=d.items.find(item=>String(item.id)===swipeStart.id);if(message)setReply(message);}
+   swipeStart=null;
+  },{passive:true});
+  $('chatMessages').addEventListener('contextmenu',e=>{
+   const row=e.target.closest('.bubble-row');if(!row)return;
+   const message=d.items.find(item=>String(item.id)===row.dataset.messageId);if(message){e.preventDefault();setReply(message);}
+  });
   $('attachButton').addEventListener('click',()=>$('attachmentInput').click());
   $('attachmentInput').addEventListener('change',e=>{
    const file=e.target.files?.[0];if(!file)return;

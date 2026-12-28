@@ -128,7 +128,7 @@ export function buildServer() {
   app.get('/api/dashboard/chats', async () => {
     const db = getDatabasePool();
     const result = await db.query(`
-      SELECT name, whatsapp_chat_jid AS jid, chat_type AS type,
+      SELECT id, name, whatsapp_chat_jid AS jid, chat_type AS type,
              COALESCE(unread_count, 0)::int AS unread, last_message_at AS "lastMessageAt"
       FROM chats ORDER BY last_message_at DESC NULLS LAST LIMIT 100
     `);
@@ -137,7 +137,7 @@ export function buildServer() {
   app.get('/api/dashboard/groups', async () => {
     const db = getDatabasePool();
     const result = await db.query(`
-      SELECT c.name, c.whatsapp_chat_jid AS jid,
+      SELECT c.id, c.name, c.whatsapp_chat_jid AS jid,
              COUNT(gp.id) FILTER (WHERE gp.removed_at IS NULL)::int AS participants,
              COALESCE(gs.welcome_enabled, false) AS welcome,
              COALESCE(gs.anti_link_enabled, false) AS "antiLink",

@@ -14,6 +14,31 @@ export const dashboardPage = `<!doctype html>
 <header class="top"><div><h1 id="pageTitle">Overview</h1><p id="pageSub">Live operational snapshot of your GMST assistant.</p></div><div class="actions"><button class="btn secondary" id="refresh">Refresh</button><button class="btn secondary" id="logout">Sign out</button></div></header><div id="content"><div class="notice">Loading dashboard data…</div></div></main></div>
 <script>
 (function(){
+function showFailure(message){
+  var content=document.getElementById('content');
+  if(content) content.innerHTML='<div class="notice">Dashboard startup error: '+String(message||'The dashboard script did not finish loading.').replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})+'. Use Refresh to reload the dashboard or Sign out to return to pairing.</div>';
+}
+window.addEventListener('error',function(event){showFailure(event.message||'A browser script error occurred.');});
+window.addEventListener('unhandledrejection',function(event){showFailure(event.reason&&event.reason.message||'A dashboard task failed.');});
+document.addEventListener('DOMContentLoaded',function(){
+  var refresh=document.getElementById('refresh');
+  var logout=document.getElementById('logout');
+  if(refresh) refresh.addEventListener('click',function(){
+    if(!window.__gmstDashboardBooted){window.location.replace('/dashboard');}
+  },true);
+  if(logout) logout.addEventListener('click',function(){
+    if(!window.__gmstDashboardBooted){
+      fetch('/api/dashboard/logout',{method:'POST',credentials:'same-origin'}).catch(function(){}).finally(function(){window.location.assign('/pair');});
+    }
+  },true);
+  setTimeout(function(){
+    if(!window.__gmstDashboardBooted) showFailure('Dashboard controls did not initialise.');
+  },5000);
+});
+})();
+</script>
+<script>
+(function(){
 const $=id=>document.getElementById(id);let token='';let current='overview';let selectedChat=null;let selectedGroup=null;let selectedGroupData=null;
 function showApp(){$('app').classList.remove('hidden')}
 async function api(path,method,body){const headers={};if(body!==undefined)headers['Content-Type']='application/json';const r=await fetch(path,{method:method||'GET',credentials:'same-origin',headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store'});const d=await r.json().catch(()=>({error:'Unreadable server response'}));if(!r.ok)throw new Error(d.error||'Request failed');return d}
@@ -52,5 +77,6 @@ $('content').addEventListener('submit',async e=>{e.preventDefault();if(e.target.
 $('logout').addEventListener('click',async()=>{const b=$('logout');b.disabled=true;b.textContent='Signing out…';try{await api('/api/dashboard/logout','POST');window.location.replace('/pair')}catch(e){b.disabled=false;b.textContent='Sign out';$('content').innerHTML='<div class="notice">Sign out failed: '+esc(e.message)+'</div>'}});
 showApp();load();
 setInterval(()=>{if(document.visibilityState==='visible'&&current!=='chats'&&!document.querySelector('#content form:focus-within'))load()},15000);
+window.__gmstDashboardBooted=true;
 })();
 </script></body></html>`;

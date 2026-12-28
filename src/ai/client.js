@@ -23,7 +23,7 @@ export async function generateAIReply(text, history = [], options = {}) {
       { role: 'user', content: text }
     ],
     temperature: 0.4,
-    max_tokens: 350
+    max_tokens: options.maxTokens || 350
   }, { timeout: options.timeoutMs || 25000 });
   return response.choices?.[0]?.message?.content?.trim() || 'GMST support is available at +234 707 567 3726. Please message the support team for direct assistance.';
 }

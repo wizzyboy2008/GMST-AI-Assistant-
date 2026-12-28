@@ -68,27 +68,20 @@ function sameWhatsAppUser(leftValues, rightValues) {
 
 async function resolveParticipantDisplayName(participant) {
   const ids = [participant?.id, participant?.lid, participant?.phoneNumber].filter(Boolean);
-  const digits = ids.map(value =>
-    String(value).split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
-  ).filter(Boolean);
+  const digits = ids.map(value => String(value).split('@')[0].split(':')[0].replace(/[^0-9]/g, '')).filter(Boolean);
   const saved = await db().query(
-    \`SELECT display_name,push_name,phone_number FROM contacts
-     WHERE whatsapp_jid = ANY($1::text[])
-        OR whatsapp_lid = ANY($1::text[])
-        OR phone_number = ANY($2::text[])
-     ORDER BY CASE WHEN display_name IS NOT NULL AND display_name <> '' THEN 0
-                   WHEN push_name IS NOT NULL AND push_name <> '' THEN 1 ELSE 2 END
-     LIMIT 1\`,
+    'SELECT display_name,push_name,phone_number FROM contacts ' +
+    'WHERE whatsapp_jid = ANY($1::text[]) OR whatsapp_lid = ANY($1::text[]) OR phone_number = ANY($2::text[]) ' +
+    'ORDER BY CASE WHEN display_name IS NOT NULL AND display_name <> \'\' THEN 0 WHEN push_name IS NOT NULL AND push_name <> \'\' THEN 1 ELSE 2 END LIMIT 1',
     [ids, digits]
   ).catch(() => ({ rows: [] }));
   const row = saved.rows[0] || {};
-  const name = [row.display_name, row.push_name, participant?.notify,
-    participant?.name, participant?.verifiedName]
+  const name = [row.display_name, row.push_name, participant?.notify, participant?.name, participant?.verifiedName]
     .map(value => String(value || '').trim())
     .find(value => value && !value.includes('@') && !/^\\+?[0-9\\s()-]+$/.test(value));
   if (name) return name;
 
-  // If no usable contact name exists, show a real phone number, never a raw JID/LID.
+  // Fall back to a real phone number, never a raw WhatsApp JID or LID.
   for (const candidate of [row.phone_number, participant?.phoneNumber, participant?.id]) {
     if (!candidate) continue;
     const raw = String(candidate).trim();

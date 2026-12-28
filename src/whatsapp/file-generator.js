@@ -11,7 +11,9 @@ const MIME = {
   csv: 'text/csv',
   txt: 'text/plain; charset=utf-8',
   md: 'text/markdown; charset=utf-8',
-  html: 'text/html; charset=utf-8'
+  html: 'text/html; charset=utf-8',
+  json: 'application/json; charset=utf-8',
+  svg: 'image/svg+xml'
 };
 
 function safeFilename(name, format) {
@@ -99,14 +101,15 @@ async function makePptx(title, content) {
 
 export async function createFile({ format, filename, title, content }) {
   const type = String(format || '').toLowerCase();
-  if (!Object.hasOwn(MIME, type)) throw new Error('Supported formats: PDF, DOCX, XLSX, PPTX, CSV, TXT, Markdown and HTML.');
+  if (!Object.hasOwn(MIME, type)) throw new Error('Supported formats: PDF, DOCX, XLSX, PPTX, CSV, TXT, Markdown, HTML, JSON and SVG.');
   let buffer;
   if (type === 'pdf') buffer = await makePdf(title, content);
   else if (type === 'docx') buffer = await makeDocx(title, content);
   else if (type === 'xlsx') buffer = await makeXlsx(content, title);
   else if (type === 'pptx') buffer = await makePptx(title, content);
   else if (type === 'csv') buffer = Buffer.from(toCsv(content), 'utf8');
-  else if (type === 'html') buffer = Buffer.from(String(content || ''), 'utf8');
+  else if (type === 'html' || type === 'svg') buffer = Buffer.from(String(content || ''), 'utf8');
+  else if (type === 'json') buffer = Buffer.from(typeof content === 'string' ? content : JSON.stringify(content, null, 2), 'utf8');
   else buffer = Buffer.from(textBlocks(content).join('\n'), 'utf8');
   return { buffer, filename: safeFilename(filename || title, type), mimetype: MIME[type] };
 }

@@ -176,12 +176,12 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
       const ids = [participant?.id, participant?.lid, participant?.phoneNumber].filter(Boolean);
       const digits = ids.map(value => String(value).split('@')[0].split(':')[0].replace(/[^0-9]/g, '')).filter(Boolean);
       const saved = await db().query(
-        \`SELECT display_name,push_name FROM contacts
+        `SELECT display_name,push_name FROM contacts
          WHERE whatsapp_jid = ANY($1::text[])
             OR whatsapp_lid = ANY($1::text[])
             OR phone_number = ANY($2::text[])
          ORDER BY CASE WHEN display_name IS NOT NULL AND display_name <> '' THEN 0 ELSE 1 END
-         LIMIT 1\`,
+         LIMIT 1`,
         [ids, digits]
       ).catch(() => ({ rows: [] }));
       const row = saved.rows[0] || {};

@@ -639,7 +639,32 @@ export async function handleIncomingMessage(sock, accountId, msg) {
   try {
     const history = await loadAIHistory(stored.chatId);
     const { groupAdminTools, executeGroupAdminTool } = await import('./admin-commands.js');
-    const aiMessage = await generateAIWithTools(prompt, history, groupAdminTools, { signal: controller.signal });
+    const mentionContext = await (async () => {
+      try {
+        const unwrapped = unwrapMessage(msg.message);
+        const context = unwrapped?.extendedTextMessage?.contextInfo || {};
+        const mentioned = [...new Set(context.mentionedJid || [])];
+        if (!mentioned.length) return '';
+        const metadata = await sock.groupMetadata(jid);
+        const resolved = mentioned.map(mentionedJid => {
+          const participant = (metadata.participants || []).find(p =>
+            sameWhatsAppUser([mentionedJid], [p.id,p.lid,p.phoneNumber])
+          );
+          if (!participant) return null;
+          return {
+            member_jid: participant.id || participant.lid || participant.phoneNumber,
+            display_name: participant.notify || participant.name || participant.verifiedName || participant.phoneNumber || 'unnamed participant'
+          };
+        }).filter(Boolean);
+        return resolved.length
+          ? '\\n\\nExplicit WhatsApp @mentions in this message (use the exact member_jid for any requested member action): ' + JSON.stringify(resolved)
+          : '';
+      } catch (error) {
+        console.warn('Could not resolve explicit group mentions:', error.message);
+        return '';
+      }
+    })();
+    const aiMessage = await generateAIWithTools(prompt + mentionContext, history, groupAdminTools, { signal: controller.signal });
     if (controller.signal.aborted) return;
     let reply = String(aiMessage.content || '').trim();
     if (Array.isArray(aiMessage.tool_calls) && aiMessage.tool_calls.length) {

@@ -48,7 +48,8 @@ button{width:100%;height:49px;border:1px solid #d7ddda;border-radius:12px;backgr
 (function(){
 const el=function(id){return document.getElementById(id)};
 const auth=el('auth'),controls=el('controls'),tokenInput=el('token'),status=el('status'),dot=el('dot'),qrwrap=el('qrwrap'),qr=el('qr'),paircode=el('paircode');
-let token=localStorage.getItem('gmst_pairing_password')||'',poller=null;
+let token=localStorage.getItem('gmst_pairing_password')||sessionStorage.getItem('gmst_pairing_password')||'',poller=null;
+if(token)localStorage.setItem('gmst_pairing_password',token);
 tokenInput.value=token;
 function setStatus(message,type){status.textContent=message;dot.className='dot'+(type?' '+type:'')}
 async function api(path,method,body){

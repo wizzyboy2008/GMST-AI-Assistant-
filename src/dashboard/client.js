@@ -99,12 +99,18 @@ function clearReply(){selectedReply=null;const p=$('replyPreview');if(p){p.class
 function updateMentionSuggestions(){
  const input=$('sendText'), box=$('mentionSuggestions');
  if(!input||!box)return;
- const cursor=input.selectionStart??input.value.length, before=input.value.slice(0,cursor), match=before.match(/@([^\s@]*)$/);
+ const cursor=input.selectionStart??input.value.length, before=input.value.slice(0,cursor), match=before.match(/@([^\\s@]*)$/);
  const atIndex=match?before.length-match[0].length:-1;
  if(!match||(atIndex>0&&/[A-Za-z0-9_]/.test(before[atIndex-1]))||!mentionParticipants.length){box.classList.remove('visible');box.innerHTML='';return;}
  const query=match[1].toLowerCase();
- const matches=mentionParticipants.filter(p=>(p.name||p.jid||'').toLowerCase().includes(query)||(p.jid||'').split('@')[0].includes(query));
- box.innerHTML=matches.map(p=>'<button type="button" class="mention-option" data-mention-jid="'+esc(p.jid)+'" data-mention-name="'+esc(p.name||p.jid)+'"><strong>'+esc(p.name||p.jid)+'</strong><small>'+esc((p.jid||'').split('@')[0])+'</small></button>').join('');
+ const matches=mentionParticipants.filter(p=>{
+  const name=String(p.name||'').toLowerCase(),phone=String(p.phone||'').replace(/[^0-9]/g,'');
+  return (name&&name.includes(query))||(phone&&phone.includes(query));
+ });
+ box.innerHTML=matches.map(p=>{
+  const displayName=p.name||'WhatsApp participant',phone=String(p.phone||'').replace(/[^0-9]/g,'');
+  return '<button type="button" class="mention-option" data-mention-jid="'+esc(p.jid)+'" data-mention-phone="'+esc(phone)+'" data-mention-name="'+esc(displayName)+'"><strong>'+esc(displayName)+'</strong><small>'+esc(phone?'+'+phone:'Name not available')+'</small></button>';
+ }).join('');
  box.classList.toggle('visible',matches.length>0);
 }
 async function startVoiceRecording(){
@@ -163,10 +169,10 @@ async function openChat(id){
   ['keyup','click','focus'].forEach(type=>$('sendText').addEventListener(type,updateMentionSuggestions));
   $('mentionSuggestions').addEventListener('click',e=>{
    const option=e.target.closest('[data-mention-jid]');if(!option)return;
-   const jid=option.dataset.mentionJid, name=option.dataset.mentionName||jid, input=$('sendText');
+   const jid=option.dataset.mentionJid, name=option.dataset.mentionName||'WhatsApp participant', phone=option.dataset.mentionPhone||'', input=$('sendText');
    const cursor=input.selectionStart, before=input.value.slice(0,cursor), after=input.value.slice(cursor);
    const start=before.lastIndexOf('@');if(start<0)return;
-   const tag='@'+jid.split('@')[0]+' ';
+   const tag='@'+(phone||jid.split('@')[0])+' ';
    input.value=before.slice(0,start)+tag+after;
    if(!selectedMentions.includes(jid))selectedMentions.push(jid);
    input.focus();const next=start+tag.length;input.setSelectionRange(next,next);

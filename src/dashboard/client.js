@@ -99,9 +99,9 @@ function clearReply(){selectedReply=null;const p=$('replyPreview');if(p){p.class
 function updateMentionSuggestions(){
  const input=$('sendText'), box=$('mentionSuggestions');
  if(!input||!box)return;
- const cursor=input.selectionStart??input.value.length, before=input.value.slice(0,cursor), match=before.match(/@([^\\s@]*)$/);
+ const cursor=input.selectionStart??input.value.length, before=input.value.slice(0,cursor), match=before.match(/@([^\s@]*)$/);
  const atIndex=match?before.length-match[0].length:-1;
- if(!match||(atIndex>0&&!/[\\s([{"'.,!?;:]/.test(before[atIndex-1]))||!mentionParticipants.length){box.classList.remove('visible');box.innerHTML='';return;}
+ if(!match||(atIndex>0&&!/([\s([{"'.,!?;:])/.test(before[atIndex-1]))||!mentionParticipants.length){box.classList.remove('visible');box.innerHTML='';return;}
  const query=match[1].toLowerCase();
  const matches=mentionParticipants.filter(p=>(p.name||p.jid||'').toLowerCase().includes(query)||(p.jid||'').split('@')[0].includes(query));
  box.innerHTML=matches.map(p=>'<button type="button" class="mention-option" data-mention-jid="'+esc(p.jid)+'" data-mention-name="'+esc(p.name||p.jid)+'"><strong>'+esc(p.name||p.jid)+'</strong><small>'+esc((p.jid||'').split('@')[0])+'</small></button>').join('');

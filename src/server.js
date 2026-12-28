@@ -130,8 +130,7 @@ export function buildServer() {
     const db = getDatabasePool();
     const result = await db.query(`
       SELECT c.id, COALESCE(c.name,ct.display_name,ct.push_name,c.whatsapp_chat_jid) AS name,
-             c.whatsapp_chat_jid AS jid, c.chat_type AS type, c.profile_picture_url AS "profilePictureUrl",
-             COALESCE(ct.profile_picture_url,c.profile_picture_url) AS "profilePictureUrl",
+             c.whatsapp_chat_jid AS jid, c.chat_type AS type, COALESCE(ct.profile_picture_url,c.profile_picture_url) AS "profilePictureUrl",
              COALESCE(c.unread_count, 0)::int AS unread, c.last_message_at AS "lastMessageAt",
              (SELECT m.body FROM messages m WHERE m.chat_id=c.id AND m.deleted_at IS NULL ORDER BY m.sent_at DESC NULLS LAST LIMIT 1) AS "lastMessage"
       FROM chats c LEFT JOIN contacts ct ON ct.whatsapp_jid=c.whatsapp_chat_jid

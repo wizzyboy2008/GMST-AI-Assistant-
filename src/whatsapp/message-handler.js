@@ -262,6 +262,14 @@ export async function handleIncomingMessage(sock, accountId, msg) {
   const text = extractText(msg.message);
   if (msg.key.fromMe) return;
 
+  // Mark every eligible incoming chat message as read before processing it.
+  // A receipt failure must not prevent the bot from handling the message.
+  try {
+    await sock.readMessages([msg.key]);
+  } catch (error) {
+    console.warn('WhatsApp read receipt failed:', error.message);
+  }
+
   // Show a real WhatsApp composing indicator while the incoming message is processed.
   const stopComposing = !jid.endsWith('@g.us') ? await startComposing(sock, jid) : null;
   let stored;

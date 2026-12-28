@@ -1,5 +1,6 @@
 import { getDatabasePool } from '../config/database.js';
 import { generateAIReply } from '../ai/client.js';
+import { createQuiz } from './quiz.js';
 
 const db = () => getDatabasePool();
 const dmRedirect = process.env.BOT_DM_REDIRECT_NUMBER || '+2347075673726';
@@ -371,6 +372,18 @@ export async function handleIncomingMessage(sock, accountId, msg) {
         ? 'Admin command received. The group administration command handlers are being added next.'
         : 'Only current WhatsApp group admins can use admin commands.'
     }, { quoted: msg });
+    return;
+  }
+  if (/\b(?:create|make|prepare|set\s*up)\s+(?:a\s+)?quiz\b|\bquiz\s+(?:on|about)\b/i.test(prompt)) {
+    const stopQuizComposing = await startComposing(sock, jid);
+    try {
+      await createQuiz(sock, accountId, stored.chatId, jid, prompt);
+    } catch (error) {
+      console.error('Quiz creation failed:', error.message);
+      await sock.sendMessage(jid, { text: 'I could not finish creating that quiz. Please try again with a clear topic, for example: > create a quiz on chemistry atoms.' }, { quoted: msg });
+    } finally {
+      await stopQuizComposing();
+    }
     return;
   }
   const stopAIComposing = await startComposing(sock, jid);

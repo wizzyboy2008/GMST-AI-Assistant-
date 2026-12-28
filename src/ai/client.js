@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import OpenAI from 'openai';
+import OpenAI, { toFile } from 'openai';
 
 let client;
 function getClient() {
@@ -9,6 +9,13 @@ function getClient() {
     baseURL: process.env.XKIRO_BASE_URL || 'https://api.xkiro.com/v1'
   });
   return client;
+}
+
+export async function transcribeAudio(buffer, filename = 'voice-note.ogg', mimeType = 'audio/ogg') {
+  const model = process.env.XKIRO_TRANSCRIPTION_MODEL || 'openai/whisper-1';
+  const file = await toFile(buffer, filename, { type: mimeType });
+  const result = await getClient().audio.transcriptions.create({ file, model });
+  return String(result?.text || '').trim();
 }
 
 export async function generateAIReply(text, history = [], options = {}) {
@@ -32,13 +39,15 @@ export async function generateAIReply(text, history = [], options = {}) {
 // OpenAI-compatible multi-step tool orchestrator. The model receives each tool
 // result and may call another tool until it has enough evidence to answer.
 export async function generateAIWithTools(text, history = [], tools = [], options = {}) {
-  const model = process.env.XKIRO_MODEL || 'cohere/command-a';
+  const model = options.model || process.env.XKIRO_MODEL || 'cohere/command-a';
   const systemPrompt = options.systemPrompt ||
     "You are GMST AI, an educational WhatsApp group assistant. Understand natural Nigerian English. Inspect tool descriptions and choose the capabilities that can supply the requested facts. You may call multiple tools in sequence when one result is incomplete or points to another source. Never invent identities or claim an action succeeded without a verified tool result. Distinguish actual WhatsApp group information from saved bot settings. For group info, members, admins, ownership and messaging permissions, inspect WhatsApp metadata. For contact names, use contact/participant identity information. For changes, verify permissions and use only the relevant action tool. The current speaker identity is supplied in context; do not confuse the speaker with the person being discussed.";
   const messages = [
     { role: 'system', content: systemPrompt },
     ...history.slice(-12),
-    { role: 'user', content: text }
+    { role: 'user', content: Array.isArray(options.images) && options.images.length
+      ? [{ type: 'text', text }, ...options.images]
+      : text }
   ];
   const outcomes = [];
   const maxRounds = Math.min(6, Math.max(1, Number(options.maxToolRounds) || 5));

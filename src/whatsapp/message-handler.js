@@ -166,11 +166,17 @@ function phoneDigits(jid) {
   return typeof jid === 'string' && jid.endsWith('@s.whatsapp.net')
     ? jid.split('@')[0].replace(/[^0-9]/g, '') : null;
 }
+let contactSyncQueue = Promise.resolve();
+
 export async function syncWhatsAppContacts(contacts = []) {
   if (!Array.isArray(contacts) || !contacts.length) return;
-  const client = await db().connect();
-  try {
-    await client.query('BEGIN');
+
+  // Serialize contact batches and commit each contact independently. A single
+  // transaction spanning WhatsApp's full history/contact batch can hold row
+  // locks for minutes; concurrent Baileys batches then pile up behind it and
+  // starve the auth-key pool used to decrypt incoming messages.
+  const run = async () => {
+    const byJid = new Map();
     for (const contact of contacts) {
       const id = normaliseJid(contact?.id);
       const pn = normaliseJid(contact?.phoneNumber || contact?.pn) ||
@@ -179,10 +185,16 @@ export async function syncWhatsAppContacts(contacts = []) {
         (id?.endsWith('@lid') ? id : null);
       const jid = pn || id;
       if (!jid) continue;
-      const digits = phoneDigits(pn || jid);
-      const displayName = contact.name || contact.verifiedName || null;
-      const pushName = contact.notify || contact.pushName || null;
-      await client.query(
+      byJid.set(jid, {
+        jid, pn, lid,
+        digits: phoneDigits(pn || jid),
+        displayName: contact.name || contact.verifiedName || null,
+        pushName: contact.notify || contact.pushName || null
+      });
+    }
+
+    for (const item of [...byJid.values()].sort((a, b) => a.jid.localeCompare(b.jid))) {
+      await db().query(
         `INSERT INTO contacts
           (whatsapp_jid,whatsapp_lid,phone_number,display_name,push_name,last_synced_at,updated_at)
          VALUES ($1,$2,$3,$4,$5,now(),now())
@@ -192,12 +204,11 @@ export async function syncWhatsAppContacts(contacts = []) {
           display_name=COALESCE(EXCLUDED.display_name,contacts.display_name),
           push_name=COALESCE(EXCLUDED.push_name,contacts.push_name),
           last_synced_at=now(),updated_at=now()`,
-        [jid,lid,digits,displayName,pushName]
+        [item.jid,item.lid,item.digits,item.displayName,item.pushName]
       );
-      // If WhatsApp first supplied a name under a LID, carry it to the PN row
-      // when the corresponding mapping becomes available.
-      if (lid && pn) {
-        await client.query(
+
+      if (item.lid && item.pn) {
+        await db().query(
           `UPDATE contacts canonical SET
              whatsapp_lid=$1,
              display_name=COALESCE(canonical.display_name,alias.display_name),
@@ -206,15 +217,17 @@ export async function syncWhatsAppContacts(contacts = []) {
              last_synced_at=now(),updated_at=now()
            FROM contacts alias
            WHERE canonical.whatsapp_jid=$3 AND alias.whatsapp_jid=$1`,
-          [lid,digits,pn]
+          [item.lid,item.digits,item.pn]
         );
       }
     }
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally { client.release(); }
+  };
+
+  const next = contactSyncQueue.then(run, run);
+  contactSyncQueue = next.catch((error) => {
+    console.error('WhatsApp contact sync failed:', error.message);
+  });
+  return next;
 }
 export async function syncLidMapping(mapping = {}) {
   const entries = Array.isArray(mapping) ? mapping : [mapping];

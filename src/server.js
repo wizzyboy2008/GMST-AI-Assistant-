@@ -26,7 +26,7 @@ button{width:100%;height:49px;border:1px solid #d7ddda;border-radius:12px;backgr
 <p class="eyebrow">SECURE DEVICE LINK</p><h1 class="heading">Connect your<br>WhatsApp account.</h1>
 <p class="intro">Pair your WhatsApp with GMST securely. Choose QR scanning or a phone-number pairing code.</p>
 <div id="auth">
-<label for="token">PRIVATE CONTROL TOKEN</label><input id="token" type="password" autocomplete="off" placeholder="Enter your control token">
+<label for="token">PAIRING PASSWORD</label><input id="token" type="password" autocomplete="off" placeholder="Enter your password">
 <button id="unlock" type="button">Unlock pairing controls</button>
 </div>
 <section id="controls" class="hidden">
@@ -46,7 +46,7 @@ button{width:100%;height:49px;border:1px solid #d7ddda;border-radius:12px;backgr
 (function(){
 const el=function(id){return document.getElementById(id)};
 const auth=el('auth'),controls=el('controls'),tokenInput=el('token'),status=el('status'),dot=el('dot'),qrwrap=el('qrwrap'),qr=el('qr'),paircode=el('paircode');
-let token=sessionStorage.getItem('gmst_control_token')||'',poller=null;
+let token=sessionStorage.getItem('gmst_pairing_password')||'',poller=null;
 tokenInput.value=token;
 function setStatus(message,type){status.textContent=message;dot.className='dot'+(type?' '+type:'')}
 async function api(path,method,body){
@@ -67,7 +67,7 @@ async function refresh(){
 async function unlock(){
  const value=tokenInput.value.trim();
  if(!value){setStatus('Enter the private control token first.','bad');tokenInput.focus();return}
- token=value;sessionStorage.setItem('gmst_control_token',token);
+ token=value;sessionStorage.setItem('gmst_pairing_password',token);
  const button=el('unlock');button.disabled=true;button.textContent='Connecting…';
  controls.classList.remove('hidden');
  setStatus('Starting WhatsApp connection…','');
@@ -93,15 +93,15 @@ if(token){auth.classList.add('hidden');controls.classList.remove('hidden');refre
 
 export function buildServer() {
   const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' } });
-  const token = process.env.BOT_CONTROL_TOKEN;
+  const pairingPassword = process.env.GMST_PAIRING_PASSWORD;
   app.get('/health', async () => ({ ok: true, service: 'gmst-whatsapp-bot' }));
   app.get('/', async (_request, reply) => reply.type('text/html; charset=utf-8').send(pairingPage));
   app.get('/pair', async (_request, reply) => reply.type('text/html; charset=utf-8').send(pairingPage));
   app.addHook('preHandler', async (request, reply) => {
     const pathname = new URL(request.url, 'http://localhost').pathname;
     if (pathname === '/health' || pathname === '/' || pathname === '/pair') return;
-    if (!token) return reply.code(503).send({ error: 'BOT_CONTROL_TOKEN is not configured.' });
-    if (request.headers.authorization !== `Bearer ${token}`) return reply.code(401).send({ error: 'Unauthorized' });
+    if (!pairingPassword) return reply.code(503).send({ error: 'Pairing password is not configured.' });
+    if (request.headers.authorization !== `Bearer ${pairingPassword}`) return reply.code(401).send({ error: 'Incorrect password.' });
   });
   app.get('/api/status', async () => whatsapp.status());
   app.get('/api/health/database', async () => checkDatabaseHealth());

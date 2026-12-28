@@ -40,7 +40,7 @@ button{width:100%;height:49px;border:1px solid #d7ddda;border-radius:12px;backgr
 <button id="pair" type="button">Generate pairing code</button><div id="paircode"></div>
 </section>
 </section>
-<p class="foot">GMST • PRIVATE CONNECTION PORTAL<br>Keep your control token confidential.</p>
+<p class="foot">GMST • PRIVATE CONNECTION PORTAL<br>Keep your password confidential.</p>
 </main>
 <script>
 (function(){
@@ -66,7 +66,7 @@ async function refresh(){
 }
 async function unlock(){
  const value=tokenInput.value.trim();
- if(!value){setStatus('Enter the private control token first.','bad');tokenInput.focus();return}
+ if(!value){setStatus('Enter the private password first.','bad');tokenInput.focus();return}
  token=value;sessionStorage.setItem('gmst_pairing_password',token);
  const button=el('unlock');button.disabled=true;button.textContent='Connecting…';
  controls.classList.remove('hidden');

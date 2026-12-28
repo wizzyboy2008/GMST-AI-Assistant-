@@ -142,7 +142,7 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
 
   if (toolName === 'get_group_settings') {
     const result = await db().query(
-      'SELECT welcome_enabled,goodbye_enabled,anti_spam_enabled,anti_link_enabled,allowed_domains,welcome_message,rules_message,settings FROM group_settings WHERE chat_id=$1',
+      'SELECT welcome_enabled,anti_spam_enabled,anti_link_enabled,allowed_domains,welcome_message,rules_message,settings FROM group_settings WHERE chat_id=$1',
       [stored.chatId]
     );
     const s = result.rows[0] || {};
@@ -150,7 +150,7 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
     return [
       'Group settings:',
       'Welcome: ' + (s.welcome_enabled ? 'ON' : 'OFF'),
-      'Goodbye: ' + ((s.goodbye_enabled === false || extra.goodbye_enabled === false) ? 'OFF' : 'ON'),
+      'Goodbye: ' + (extra.goodbye_enabled === false ? 'OFF' : 'ON'),
       'Anti-spam: ' + (s.anti_spam_enabled ? 'ON' : 'OFF'),
       'Trusted members: ' + ((extra.trusted_member_jids || []).length),
       'Anti-link: ' + (s.anti_link_enabled ? 'ON' : 'OFF'),

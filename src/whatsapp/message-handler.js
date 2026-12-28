@@ -71,6 +71,13 @@ async function sendAndStore(sock, accountId, jid, content, options) {
   return sent;
 }
 
+function persistMessageInBackground(accountId, msg, text, label = 'Message') {
+  if (!msg?.message) return;
+  saveIncoming(accountId, msg, text).catch(error => {
+    console.error(`${label} background persistence failed:`, error.message);
+  });
+}
+
 async function startComposing(sock, jid) {
   let stopped = false;
   const update = async (state) => {
@@ -270,21 +277,23 @@ export async function handleIncomingMessage(sock, accountId, msg) {
     console.warn('WhatsApp read receipt failed:', error.message);
   }
 
-  // Show a real WhatsApp composing indicator while the incoming message is processed.
-  const stopComposing = !jid.endsWith('@g.us') ? await startComposing(sock, jid) : null;
-  let stored;
-  try { stored = await saveIncoming(accountId, msg, text); }
-  catch (error) { if (stopComposing) await stopComposing(); throw error; }
-
-  if (!stored.isGroup) {
+  // For private DMs, send the redirect without waiting for Neon writes.
+  // Read receipts are attempted first; message history is persisted in the background.
+  if (!jid.endsWith('@g.us')) {
+    const stopComposing = await startComposing(sock, jid);
+    persistMessageInBackground(accountId, msg, text, 'Incoming DM');
     try {
-      await sendAndStore(sock, accountId, jid, {
+      const sent = await sock.sendMessage(jid, {
         text: `Thanks for contacting GMST AI. For direct assistance, please message the GMST support number: ${dmRedirect}`
       });
-    } finally { if (stopComposing) await stopComposing(); }
+      persistMessageInBackground(accountId, sent, extractText(sent?.message), 'DM redirect');
+    } finally {
+      await stopComposing();
+    }
     return;
   }
-  if (stopComposing) await stopComposing();
+
+  const stored = await saveIncoming(accountId, msg, text);
 
   if (await applyAntiLink(sock, msg, stored, text)) return;
   if (!text.trim().toLowerCase().startsWith(aiPrefix.toLowerCase())) return;

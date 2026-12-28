@@ -109,15 +109,62 @@ export async function generateNovaStackVoice(text) {
 
   // NovaStack may return an asynchronous job ID instead of an audio URL.
   // Poll the documented GET /v1/voice/jobs/{jobId} endpoint using the same API key.
+  const isAudioField = key => /^(audio_url|audioUrl|audio_uri|audioUri)$/i.test(key);
+  const findUrlString = value => {
+    if (typeof value === 'string') {
+      const candidate = value.trim();
+      try {
+        const parsed = new URL(candidate);
+        return parsed.protocol === 'https:' ? parsed.toString() : null;
+      } catch { return null; }
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const found = findUrlString(item);
+        if (found) return found;
+      }
+    } else if (value && typeof value === 'object') {
+      for (const child of Object.values(value)) {
+        const found = findUrlString(child);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
   const findAudioUrl = value => {
     if (!value || typeof value !== 'object') return null;
     for (const [key, child] of Object.entries(value)) {
-      if (/^(audio_url|audioUrl|audio_uri|audioUri)$/i.test(key) &&
-          typeof child === 'string' && child.startsWith('https://')) return child;
+      if (isAudioField(key)) {
+        const direct = findUrlString(child);
+        if (direct) return direct;
+      }
       const nested = findAudioUrl(child);
       if (nested) return nested;
     }
     return null;
+  };
+  const describeAudioField = value => {
+    const walk = object => {
+      if (!object || typeof object !== 'object') return null;
+      for (const [key, child] of Object.entries(object)) {
+        if (isAudioField(key)) {
+          if (typeof child === 'string') {
+            try {
+              const parsed = new URL(child.trim());
+              return { type: 'string', protocol: parsed.protocol, hostname: parsed.hostname, hasPath: Boolean(parsed.pathname && parsed.pathname !== '/') };
+            } catch {
+              return { type: 'string', validUrl: false, length: child.length };
+            }
+          }
+          return { type: child === null ? 'null' : Array.isArray(child) ? 'array' : typeof child,
+            keys: child && typeof child === 'object' ? Object.keys(child).slice(0, 12) : undefined };
+        }
+        const nested = walk(child);
+        if (nested) return nested;
+      }
+      return null;
+    };
+    return walk(value) || { type: 'missing' };
   };
   const findJobId = value => {
     if (!value || typeof value !== 'object') return null;
@@ -168,6 +215,7 @@ export async function generateNovaStackVoice(text) {
       if (statusValue) lastStatus = statusValue;
       console.info('NovaStack voice job check', {
         jobId, status: lastStatus, audioUrlReady: Boolean(audioUrl),
+        audioUrlField: describeAudioField(statusPayload),
         responseKeys: statusPayload && typeof statusPayload === 'object' ? Object.keys(statusPayload) : []
       });
       if (/^(failed|error|cancelled|canceled|rejected)$/i.test(lastStatus)) {

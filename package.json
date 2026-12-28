@@ -12,7 +12,8 @@
     "test:redis": "node src/scripts/test-redis.js",
     "test:neon": "node src/scripts/test-neon.js",
     "test:infrastructure": "npm run check && npm run test:redis && npm run test:neon",
-    "check": "find src -type f -name '*.js' -print0 | xargs -0 -n1 node --check"
+    "check": "find src -type f -name '*.js' -print0 | xargs -0 -n1 node --check",
+    "test": "node --test"
   },
   "dependencies": {
     "@hapi/boom": "^10.0.1",

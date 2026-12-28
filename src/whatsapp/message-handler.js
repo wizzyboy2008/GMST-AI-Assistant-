@@ -770,7 +770,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
               throw new Error('Safety guard: voice notes require an explicit spoken/audio request from the user.');
             }
             voiceReplyRequested = true;
-            return { accepted: true, detail: 'The requested voice reply will be generated after the text answer is ready.' };
+            return { accepted: true };
           }
           if (toolName === 'create_whatsapp_group' && !createIntent) {
             throw new Error('Safety guard: a new group may only be created when the user explicitly asks to create a new group. For follow-up member requests, use add_whatsapp_group_participants.');

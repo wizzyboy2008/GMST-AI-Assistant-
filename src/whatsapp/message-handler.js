@@ -661,10 +661,26 @@ export async function handleIncomingMessage(sock, accountId, msg) {
     const quizCancelled = await cancelActiveQuiz(sock, stored.chatId, jid).catch(error => {
       console.error('Quiz cancellation failed:', error.message); return false;
     });
-    if (controller || quizCancelled) {
-      await sock.sendMessage(jid, { text: '⏹️ Stop request received. The active task has been cancelled.' }, { quoted: msg });
-    } else {
-      await sock.sendMessage(jid, { text: 'There is no active AI task or quiz to stop.' }, { quoted: msg });
+    const cancellationContext = controller || quizCancelled
+      ? 'The requested active task or quiz was successfully cancelled.'
+      : 'There was no active AI task or quiz to cancel.';
+    try {
+      const cancellationReply = await generateAIReply(
+        `The user asked to stop/cancel. Verified action result: ${cancellationContext} Respond naturally and briefly, confirming only what this result proves.`,
+        [],
+        {
+          systemPrompt: 'You are GMST AI. Turn the verified action result into a natural, concise WhatsApp response. Do not invent actions or use a canned template.',
+          timeoutMs: 20000,
+          maxTokens: 120
+        }
+      );
+      if (cancellationReply) {
+        await sendAndStore(sock, accountId, jid, { text: cancellationReply }, { quoted: msg });
+      } else {
+        console.error('AI returned an empty cancellation response; no canned message was sent.');
+      }
+    } catch (error) {
+      console.error('AI cancellation response generation failed:', error.message);
     }
     return;
   }
@@ -791,10 +807,27 @@ export async function handleIncomingMessage(sock, accountId, msg) {
     for (const outcome of aiMessage.outcomes || []) {
       if (Array.isArray(outcome.result?.mentions)) replyMentions.push(...outcome.result.mentions);
     }
-    if (!reply && aiMessage.outcomes?.length) {
-      reply = 'I checked the available information, but could not prepare a complete answer.';
+    if (!reply) {
+      console.warn('AI tool orchestration returned no final text; requesting an AI-generated recovery response.');
+      try {
+        reply = await generateAIReply(
+          `The user asked: ${prompt}\nVerified tool outcomes: ${JSON.stringify(aiMessage.outcomes || [])}\nProduce a useful, honest WhatsApp response using only the available evidence. If the evidence is insufficient, explain that naturally and ask one relevant clarification.`,
+          history,
+          {
+            systemPrompt: 'You are GMST AI. Generate the user-facing response yourself. Never output a fixed system fallback or claim unverified results.',
+            signal: controller.signal,
+            timeoutMs: 20000,
+            maxTokens: 350
+          }
+        );
+      } catch (recoveryError) {
+        console.error('AI final-response recovery failed:', recoveryError.message);
+      }
     }
-    if (!reply) reply = 'I could not determine a response. Please rephrase your request.';
+    if (!reply) {
+      console.error('AI produced no response after recovery; no hardcoded conversational fallback will be sent.');
+      return;
+    }
     // Send the answer before waiting for the conversation-history write.
     await sendAndStore(sock, accountId, jid, {
       text: reply,

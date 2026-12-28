@@ -356,7 +356,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
     return;
   }
 
-  await readReceiptPromise;
+  // The read receipt is already running in the background; don't hold up AI processing for it.
   const stored = await saveIncoming(accountId, msg, text);
 
   if (await applyAntiLink(sock, msg, stored, text)) return;

@@ -43,15 +43,18 @@ export async function generateNovaStackVoice(text) {
   if (!apiKey) throw new Error('NOVASTACK_API_KEY is not configured.');
 
   const voice = process.env.NOVASTACK_VOICE || 'en-US-AriaNeural';
-  const response = await fetch(API_URL, {
+  const endpoint = new URL(API_URL);
+  endpoint.searchParams.set('voice', voice);
+
+  const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
       'x-api-key': apiKey,
       'Content-Type': 'application/json',
       'Accept': 'application/json'
     },
-    // NovaStack's endpoint validates the input field (not text).
-    body: JSON.stringify({ input: text, voice }),
+    // NovaStack requires the voice in the query string and the text as input.
+    body: JSON.stringify({ input: text }),
     signal: AbortSignal.timeout(45000)
   });
 

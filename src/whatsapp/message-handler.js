@@ -541,6 +541,61 @@ async function persistAI(chatId, userText, reply) {
   } finally { client.release(); }
 }
 
+async function resolveSpeakerIdentity(sock, stored, msg) {
+  const ids = [...new Set([stored.sender, msg.key?.participant].filter(Boolean))];
+  let participant = null;
+  let metadata = null;
+  try {
+    metadata = await sock.groupMetadata(stored.jid);
+    participant = (metadata.participants || []).find(p =>
+      sameWhatsAppUser(ids, [p.id, p.lid, p.phoneNumber])
+    ) || null;
+  } catch (error) {
+    console.warn('Current speaker group identity lookup failed:', error.message);
+  }
+
+  const participantIds = [...new Set([
+    ...ids, participant?.id, participant?.lid, participant?.phoneNumber
+  ].filter(Boolean))];
+  const digits = participantIds
+    .map(value => String(value).split('@')[0].split(':')[0].replace(/[^0-9]/g, ''))
+    .filter(Boolean);
+  let contact = null;
+  try {
+    const result = await db().query(
+      `SELECT display_name,push_name,phone_number
+       FROM contacts
+       WHERE whatsapp_jid = ANY($1::text[])
+          OR whatsapp_lid = ANY($1::text[])
+          OR phone_number = ANY($2::text[])
+       ORDER BY CASE WHEN display_name IS NOT NULL AND display_name <> '' THEN 0
+                     WHEN push_name IS NOT NULL AND push_name <> '' THEN 1 ELSE 2 END
+       LIMIT 1`,
+      [participantIds, digits]
+    );
+    contact = result.rows[0] || null;
+  } catch (error) {
+    console.warn('Current speaker saved-contact lookup failed:', error.message);
+  }
+
+  const name = participant?.notify || participant?.name || participant?.verifiedName ||
+    contact?.display_name || contact?.push_name || msg.pushName || null;
+  const role = participant?.admin === 'superadmin' ? 'group owner/admin' :
+    participant?.admin === 'admin' ? 'group admin' : 'group participant';
+  return {
+    name: name || 'Name unavailable',
+    nameSource: participant?.notify || participant?.name || participant?.verifiedName
+      ? 'live WhatsApp participant metadata'
+      : contact?.display_name || contact?.push_name
+        ? 'saved WhatsApp contact'
+        : msg.pushName ? 'WhatsApp message profile name' : 'unresolved',
+    role,
+    isCurrentGroupAdmin: Boolean(participant?.admin || participant?.superadmin),
+    senderJid: stored.sender,
+    groupName: metadata?.subject || null
+  };
+}
+
 export async function handleIncomingMessage(sock, accountId, msg) {
   if (!msg.message || msg.key.remoteJid === 'status@broadcast') return;
   const jid = msg.key.remoteJid;
@@ -639,6 +694,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
   try {
     const history = await loadAIHistory(stored.chatId);
     const { groupAdminTools, executeGroupAdminTool } = await import('./admin-commands.js');
+    const speaker = await resolveSpeakerIdentity(sock, stored, msg);
     const mentionContext = await (async () => {
       try {
         const unwrapped = unwrapMessage(msg.message);
@@ -653,40 +709,42 @@ export async function handleIncomingMessage(sock, accountId, msg) {
           if (!participant) return null;
           return {
             member_jid: participant.id || participant.lid || participant.phoneNumber,
-            display_name: participant.notify || participant.name || participant.verifiedName || participant.phoneNumber || 'unnamed participant'
+            display_name: participant.notify || participant.name || participant.verifiedName || 'Name unavailable'
           };
         }).filter(Boolean);
         return resolved.length
-          ? '\n\nExplicit WhatsApp @mentions in this message (use the exact member_jid for any requested member action): ' + JSON.stringify(resolved)
+          ? '\nExplicit WhatsApp @mentions in this message: ' + JSON.stringify(resolved)
           : '';
       } catch (error) {
         console.warn('Could not resolve explicit group mentions:', error.message);
         return '';
       }
     })();
-    const aiMessage = await generateAIWithTools(prompt + mentionContext, history, groupAdminTools, { signal: controller.signal });
+    const identityContext = [
+      'CURRENT SPEAKER IDENTITY (verified from this incoming WhatsApp message and available contact/group records):',
+      JSON.stringify(speaker),
+      'Treat this as the person currently talking. Do not confuse them with mentioned people or other members in shared group history.',
+      'The group conversation history may contain messages from multiple participants; attribute statements only when the sender is established.'
+    ].join('\n');
+    const aiMessage = await generateAIWithTools(
+      [identityContext, prompt + mentionContext].join('\n\n'),
+      history,
+      groupAdminTools,
+      {
+        signal: controller.signal,
+        maxToolRounds: 5,
+        maxToolCalls: 8,
+        executeTool: (toolName, args) => executeGroupAdminTool(sock, stored, toolName, args)
+      }
+    );
     if (controller.signal.aborted) return;
     let reply = String(aiMessage.content || '').trim();
-    let replyMentions = [];
-    if (Array.isArray(aiMessage.tool_calls) && aiMessage.tool_calls.length) {
-      const outcomes = [];
-      for (const call of aiMessage.tool_calls) {
-        let args = {};
-        try { args = JSON.parse(call.function?.arguments || '{}'); }
-        catch { throw new Error('AI returned invalid arguments for a group administration tool.'); }
-        try {
-          const outcome = await executeGroupAdminTool(sock, stored, call.function?.name, args);
-          if (outcome && typeof outcome === 'object' && typeof outcome.text === 'string') {
-            outcomes.push(outcome.text);
-            if (Array.isArray(outcome.mentions)) replyMentions.push(...outcome.mentions);
-          } else {
-            outcomes.push(String(outcome));
-          }
-        } catch (toolError) {
-          outcomes.push('Could not complete that action: ' + toolError.message);
-        }
-      }
-      reply = outcomes.join('\n');
+    const replyMentions = [];
+    for (const outcome of aiMessage.outcomes || []) {
+      if (Array.isArray(outcome.result?.mentions)) replyMentions.push(...outcome.result.mentions);
+    }
+    if (!reply && aiMessage.outcomes?.length) {
+      reply = 'I checked the available information, but could not prepare a complete answer.';
     }
     if (!reply) reply = 'I could not determine a response. Please rephrase your request.';
     // Send the answer before waiting for the conversation-history write.

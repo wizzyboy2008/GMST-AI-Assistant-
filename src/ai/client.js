@@ -45,6 +45,7 @@ export async function generateAIWithTools(text, history = [], tools = [], option
   const maxCalls = Math.min(12, Math.max(1, Number(options.maxToolCalls) || 8));
   let callCount = 0;
   let finalContent = '';
+  let needsFinalSynthesis = false;
 
   for (let round = 0; round < maxRounds; round++) {
     const response = await getClient().chat.completions.create({
@@ -60,7 +61,8 @@ export async function generateAIWithTools(text, history = [], tools = [], option
     const toolCalls = Array.isArray(assistantMessage.tool_calls) ? assistantMessage.tool_calls : [];
     finalContent = String(assistantMessage.content || '').trim();
 
-    if (!toolCalls.length) break;
+    if (!toolCalls.length) { needsFinalSynthesis = false; break; }
+    needsFinalSynthesis = true;
     messages.push({
       role: 'assistant',
       content: assistantMessage.content || null,
@@ -103,10 +105,20 @@ export async function generateAIWithTools(text, history = [], tools = [], option
         });
       }
     }
-    if (!executedThisRound || callCount >= maxCalls) {
-      // Give the model one final chance to synthesize the evidence and stop.
-      if (round + 1 >= maxRounds) break;
-    }
+    if (!executedThisRound || callCount >= maxCalls) break;
+  }
+
+  if (needsFinalSynthesis) {
+    const finalResponse = await getClient().chat.completions.create({
+      model,
+      messages: [
+        ...messages,
+        { role: 'system', content: 'Tool execution is complete. Do not request more tools. Synthesize only the verified tool results already present into a concise, direct answer. State clearly when information was unavailable.' }
+      ],
+      temperature: 0.2,
+      max_tokens: options.maxTokens || 650
+    }, { timeout: options.timeoutMs || 25000, signal: options.signal });
+    finalContent = String(finalResponse.choices?.[0]?.message?.content || '').trim();
   }
 
   if (!finalContent && outcomes.length) {

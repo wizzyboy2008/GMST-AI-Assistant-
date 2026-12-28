@@ -445,31 +445,55 @@ export function buildServer() {
     const participants = await db.query(
       `SELECT gp.id,gp.participant_jid AS jid,gp.role,gp.is_bot AS "isBot",
               gp.joined_at AS "joinedAt",gp.removed_at AS "removedAt",
-              COALESCE(NULLIF(ct.display_name,''),NULLIF(ct.push_name,''),NULLIF(ct.phone_number,''),gp.participant_jid) AS name
+              COALESCE(NULLIF(ct.display_name,''),NULLIF(ct.push_name,'')) AS name,
+              ct.phone_number AS phone
        FROM group_participants gp
        LEFT JOIN contacts ct ON ct.id=gp.contact_id OR ct.whatsapp_jid=gp.participant_jid
        WHERE gp.chat_id=$1 AND gp.removed_at IS NULL
-       ORDER BY name, gp.participant_jid LIMIT 5000`,
+       ORDER BY name NULLS LAST, gp.participant_jid LIMIT 5000`,
       [request.params.chatId]
     );
-    let participantItems=participants.rows;
+    let participantItems=participants.rows.map(member=>({...member}));
     if (whatsapp.sock && whatsapp.status().state === 'connected') {
       try {
         const metadata=await whatsapp.sock.groupMetadata(group.rows[0].jid);
         const liveByJid=new Map();
+        const livePhones=[];
         for (const member of metadata.participants||[]) {
-          const label=member.notify||member.name||member.verifiedName||null;
-          if(member.id)liveByJid.set(member.id,label);
-          if(member.lid)liveByJid.set(member.lid,label);
+          const label=member.notify||member.name||member.verifiedName||member.pushName||null;
+          const phoneJid=member.phoneNumber||null;
+          const phone=typeof phoneJid==='string'?phoneJid.split('@')[0].replace(/[^0-9]/g,''):'';
+          if(phone)livePhones.push(phone);
+          const item={label,phone};
+          if(member.id)liveByJid.set(member.id,item);
+          if(member.lid)liveByJid.set(member.lid,item);
+          if(phoneJid)liveByJid.set(phoneJid,item);
         }
-        participantItems=participantItems.map(member=>({
-          ...member,
-          name:liveByJid.get(member.jid)||member.name
-        })).sort((a,b)=>String(a.name||'').localeCompare(String(b.name||'')));
+        const phoneContacts=livePhones.length?await db.query(
+          `SELECT whatsapp_jid AS jid,phone_number AS phone,
+                  COALESCE(NULLIF(display_name,''),NULLIF(push_name,'')) AS name
+           FROM contacts
+           WHERE regexp_replace(COALESCE(phone_number,''),'[^0-9]','','g')=ANY($1::text[])
+              OR regexp_replace(split_part(COALESCE(whatsapp_jid,''),'@',1),'[^0-9]','','g')=ANY($1::text[])`,
+          [livePhones]
+        ): {rows:[]};
+        const contactsByPhone=new Map();
+        for(const contact of phoneContacts.rows){
+          const digits=String(contact.phone||contact.jid||'').split('@')[0].replace(/[^0-9]/g,'');
+          if(digits)contactsByPhone.set(digits,contact);
+        }
+        participantItems=participantItems.map(member=>{
+          const live=liveByJid.get(member.jid)||{};
+          const phone=live.phone||String(member.phone||'').replace(/[^0-9]/g,'');
+          const contact=phone?contactsByPhone.get(phone):null;
+          return {...member,name:live.label||member.name||contact?.name||null,phone:phone||member.phone||contact?.phone||null};
+        }).sort((x,y)=>String(x.name||x.phone||'').localeCompare(String(y.name||y.phone||'')));
       } catch(error) {
         request.log.warn({err:error,chatId:request.params.chatId},'Live group participant names unavailable; using saved contacts');
       }
     }
+    // Internal LID/JID values are identifiers, never display names.
+    participantItems=participantItems.map(member=>({...member,name:member.name||null,phone:member.phone||null}));
     return { group: group.rows[0], participants: participantItems };
   });
   app.patch('/api/dashboard/groups/:chatId/settings', async (request, reply) => {

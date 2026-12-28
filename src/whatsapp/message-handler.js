@@ -150,6 +150,80 @@ async function startComposing(sock, jid) {
   };
 }
 
+
+// Persist names and aliases received from Baileys contact/history events.
+// WhatsApp may identify a contact by PN JID, LID, or both; keep the alias on the
+// canonical phone JID row whenever a mapping is available.
+function normaliseJid(value) {
+  return typeof value === 'string' && value.includes('@') ? value : null;
+}
+function phoneDigits(jid) {
+  return typeof jid === 'string' && jid.endsWith('@s.whatsapp.net')
+    ? jid.split('@')[0].replace(/[^0-9]/g, '') : null;
+}
+export async function syncWhatsAppContacts(contacts = []) {
+  if (!Array.isArray(contacts) || !contacts.length) return;
+  const client = await db().connect();
+  try {
+    await client.query('BEGIN');
+    for (const contact of contacts) {
+      const id = normaliseJid(contact?.id);
+      const pn = normaliseJid(contact?.phoneNumber || contact?.pn) ||
+        (id?.endsWith('@s.whatsapp.net') ? id : null);
+      const lid = normaliseJid(contact?.lid) ||
+        (id?.endsWith('@lid') ? id : null);
+      const jid = pn || id;
+      if (!jid) continue;
+      const digits = phoneDigits(pn || jid);
+      const displayName = contact.name || contact.verifiedName || null;
+      const pushName = contact.notify || contact.pushName || null;
+      await client.query(
+        `INSERT INTO contacts
+          (whatsapp_jid,whatsapp_lid,phone_number,display_name,push_name,last_synced_at,updated_at)
+         VALUES ($1,$2,$3,$4,$5,now(),now())
+         ON CONFLICT (whatsapp_jid) DO UPDATE SET
+          whatsapp_lid=COALESCE(EXCLUDED.whatsapp_lid,contacts.whatsapp_lid),
+          phone_number=COALESCE(EXCLUDED.phone_number,contacts.phone_number),
+          display_name=COALESCE(EXCLUDED.display_name,contacts.display_name),
+          push_name=COALESCE(EXCLUDED.push_name,contacts.push_name),
+          last_synced_at=now(),updated_at=now()`,
+        [jid,lid,digits,displayName,pushName]
+      );
+      // If WhatsApp first supplied a name under a LID, carry it to the PN row
+      // when the corresponding mapping becomes available.
+      if (lid && pn) {
+        await client.query(
+          `UPDATE contacts canonical SET
+             whatsapp_lid=$1,
+             display_name=COALESCE(canonical.display_name,alias.display_name),
+             push_name=COALESCE(canonical.push_name,alias.push_name),
+             phone_number=COALESCE(canonical.phone_number,$2),
+             last_synced_at=now(),updated_at=now()
+           FROM contacts alias
+           WHERE canonical.whatsapp_jid=$3 AND alias.whatsapp_jid=$1`,
+          [lid,digits,pn]
+        );
+      }
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
+}
+export async function syncLidMapping(mapping = {}) {
+  const entries = Array.isArray(mapping) ? mapping : [mapping];
+  const contacts = [];
+  for (const item of entries) {
+    const lid = normaliseJid(item?.lid || item?.id);
+    const pn = normaliseJid(item?.pn || item?.phoneNumber || item?.jid);
+    if (lid?.endsWith('@lid') && pn?.endsWith('@s.whatsapp.net')) {
+      contacts.push({ id: pn, phoneNumber: pn, lid });
+    }
+  }
+  if (contacts.length) await syncWhatsAppContacts(contacts);
+}
+
 export async function syncGroupMetadata(sock, groupJid) {
   const metadata = await sock.groupMetadata(groupJid);
   const client = await db().connect();
@@ -172,6 +246,13 @@ export async function syncGroupMetadata(sock, groupJid) {
     for (const participant of metadata.participants || []) {
       const role = participant.admin === 'superadmin' ? 'superadmin' :
         participant.admin === 'admin' ? 'admin' : 'member';
+      const pn = normaliseJid(participant.phoneNumber) ||
+        (participant.id?.endsWith('@s.whatsapp.net') ? participant.id : null);
+      const lid = normaliseJid(participant.lid) ||
+        (participant.id?.endsWith('@lid') ? participant.id : null);
+      const canonicalJid = pn || participant.id;
+      const digits = phoneDigits(pn || canonicalJid);
+      const name = participant.notify || participant.name || participant.verifiedName || null;
       await client.query(
         `INSERT INTO group_participants (chat_id,participant_jid,role,is_bot,updated_at)
          VALUES ($1,$2,$3,$4,now())
@@ -179,6 +260,20 @@ export async function syncGroupMetadata(sock, groupJid) {
           role=EXCLUDED.role, is_bot=EXCLUDED.is_bot, removed_at=NULL, updated_at=now()`,
         [chatId, participant.id, role, participant.id === sock.user?.id]
       );
+      if (canonicalJid) {
+        await client.query(
+          `INSERT INTO contacts
+            (whatsapp_jid,whatsapp_lid,phone_number,display_name,push_name,last_synced_at,updated_at)
+           VALUES ($1,$2,$3,$4,$5,now(),now())
+           ON CONFLICT (whatsapp_jid) DO UPDATE SET
+            whatsapp_lid=COALESCE(EXCLUDED.whatsapp_lid,contacts.whatsapp_lid),
+            phone_number=COALESCE(EXCLUDED.phone_number,contacts.phone_number),
+            display_name=COALESCE(EXCLUDED.display_name,contacts.display_name),
+            push_name=COALESCE(EXCLUDED.push_name,contacts.push_name),
+            last_synced_at=now(),updated_at=now()`,
+          [canonicalJid,lid,digits,name,participant.notify||null]
+        );
+      }
     }
     await client.query('COMMIT');
     return { ...metadata, chatId };

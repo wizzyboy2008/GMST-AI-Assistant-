@@ -766,7 +766,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
           const addIntent = /\b(add(?:ing)?|invite(?:d|s|ing)?|include(?:d|s|ing)?)\b.{0,60}\b(member|person|participant|user|them|him|her|another|other)\b/i.test(prompt) ||
             /\b(add(?:ing)?|invite(?:d|s|ing)?|include(?:d|s|ing)?)\b.{0,60}\b@/i.test(prompt);
           if (toolName === 'request_whatsapp_voice_reply') {
-            if (!/\\b(?:voice(?:\\s+note)?|audio|speak|spoken|say\\s+(?:it|that|the\\s+answer)|read\\s+(?:it|that|the\\s+answer)\\s+aloud)\\b/i.test(prompt)) {
+            if (!/\b(?:voice(?:\s+note)?|audio|speak|spoken|say\s+(?:it|that|the\s+answer)|read\s+(?:it|that|the\s+answer)\s+aloud)\b/i.test(prompt)) {
               throw new Error('Safety guard: voice notes require an explicit spoken/audio request from the user.');
             }
             voiceReplyRequested = true;

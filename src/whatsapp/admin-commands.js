@@ -46,7 +46,7 @@ function jidAliases(value) {
     const cleanLocal = local.split(':')[0];
     aliases.add(`${cleanLocal}@${server}`);
     if (server === 's.whatsapp.net') aliases.add(cleanLocal.replace(/[^0-9]/g, ''));
-  } else if (/^\\+?[0-9]+$/.test(raw)) {
+  } else if (/^[+0-9]+$/.test(raw)) {
     aliases.add(raw.replace(/[^0-9]/g, ''));
   }
   aliases.delete('');
@@ -156,7 +156,7 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
       'Anti-link: ' + (s.anti_link_enabled ? 'ON' : 'OFF'),
       'Allowed domains: ' + ((s.allowed_domains || []).join(', ') || 'none'),
       'Rules: ' + (s.rules_message ? s.rules_message : 'not configured')
-    ].join('\\n');
+    ].join('\n');
   }
 
   if (toolName === 'set_group_welcome') {

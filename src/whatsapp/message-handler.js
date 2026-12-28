@@ -673,6 +673,19 @@ export async function handleIncomingMessage(sock, accountId, msg) {
 
   // Read receipt and Neon history persistence run independently of the AI response.
   if (!jid.endsWith('@g.us')) {
+    const dmMediaDescriptor = getMediaDescriptor(msg.message);
+    if (dmMediaDescriptor && ['image', 'audio', 'file'].includes(dmMediaDescriptor.kind)) {
+      const storedMedia = await saveIncoming(accountId, msg, text, sock);
+      if (storedMedia.media) {
+        try {
+          await analyseMediaSilently(storedMedia, msg, storedMedia.media);
+          console.log('Private-chat attachment analysed and stored silently for later follow-up.');
+        } catch (error) {
+          console.error('Private-chat silent media analysis failed:', error.message);
+        }
+      }
+      return;
+    }
     persistMessageInBackground(accountId, msg, text, 'Incoming DM', sock);
 
     const stopComposing = await startComposing(sock, jid);

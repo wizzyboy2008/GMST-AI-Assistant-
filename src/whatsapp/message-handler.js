@@ -1,6 +1,8 @@
 import { getDatabasePool } from '../config/database.js';
 import { generateAIReply } from '../ai/client.js';
-import { createQuiz } from './quiz.js';
+import { createQuiz, cancelActiveQuiz } from './quiz.js';
+
+const activeTasks = new Map();
 
 const db = () => getDatabasePool();
 const dmRedirect = process.env.BOT_DM_REDIRECT_NUMBER || '+2347075673726';
@@ -361,6 +363,20 @@ export async function handleIncomingMessage(sock, accountId, msg) {
   const commandPrefix = `${aiPrefix} `;
   if (!text.trim().toLowerCase().startsWith(commandPrefix.toLowerCase())) return;
   const prompt = text.trim().slice(commandPrefix.length).trim();
+  const command = prompt.toLowerCase();
+  if (/^(?:stop|cancel|abort)(?:\\s|$)/i.test(command)) {
+    const controller = activeTasks.get(jid);
+    if (controller) { controller.abort(new Error('Cancelled by a chat command.')); activeTasks.delete(jid); }
+    const quizCancelled = await cancelActiveQuiz(sock, stored.chatId, jid).catch(error => {
+      console.error('Quiz cancellation failed:', error.message); return false;
+    });
+    if (controller || quizCancelled) {
+      await sock.sendMessage(jid, { text: '⏹️ Stop request received. The active task has been cancelled.' }, { quoted: msg });
+    } else {
+      await sock.sendMessage(jid, { text: 'There is no active AI task or quiz to stop.' }, { quoted: msg });
+    }
+    return;
+  }
   if (!prompt) {
     await sendAndStore(sock, accountId, jid, { text: `Please add your question after ${aiPrefix}.` }, { quoted: msg });
     return;
@@ -375,30 +391,41 @@ export async function handleIncomingMessage(sock, accountId, msg) {
     return;
   }
   if (/\b(?:create|make|prepare|set\s*up)\s+(?:a\s+)?quiz\b|\bquiz\s+(?:on|about)\b/i.test(prompt)) {
+    const controller = new AbortController();
+    activeTasks.set(jid, controller);
     const stopQuizComposing = await startComposing(sock, jid);
     try {
-      await createQuiz(sock, accountId, stored.chatId, jid, prompt);
+      await createQuiz(sock, accountId, stored.chatId, jid, prompt, { signal: controller.signal });
     } catch (error) {
       console.error('Quiz creation failed:', error.message);
       await sock.sendMessage(jid, { text: 'I could not finish creating that quiz. Please try again with a clear topic, for example: > create a quiz on chemistry atoms.' }, { quoted: msg });
     } finally {
+      if (activeTasks.get(jid) === controller) activeTasks.delete(jid);
       await stopQuizComposing();
     }
     return;
   }
+  const controller = new AbortController();
+  activeTasks.set(jid, controller);
   const stopAIComposing = await startComposing(sock, jid);
   try {
     const history = await loadAIHistory(stored.chatId);
-    const reply = await generateAIReply(prompt, history);
+    const reply = await generateAIReply(prompt, history, { signal: controller.signal });
+    if (controller.signal.aborted) return;
     // Send the answer before waiting for the conversation-history write.
     await sendAndStore(sock, accountId, jid, { text: reply }, { quoted: msg });
     persistAI(stored.chatId, prompt, reply).catch(error =>
       console.error('AI conversation persistence failed:', error.message)
     );
   } catch (error) {
+    if (controller.signal.aborted || error.name === 'AbortError' || error.name === 'APIUserAbortError') {
+      console.log('AI task cancelled for chat:', jid);
+      return;
+    }
     console.error('AI reply failed:', error.message);
     await sendAndStore(sock, accountId, jid, { text: 'GMST AI is temporarily unavailable. Please try again shortly.' }, { quoted: msg });
   } finally {
+    if (activeTasks.get(jid) === controller) activeTasks.delete(jid);
     await stopAIComposing();
   }
 }

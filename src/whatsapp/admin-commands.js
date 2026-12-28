@@ -13,8 +13,19 @@ export const groupAdminTools = [
 ];
 
 function normaliseDomain(value) {
-  const raw = String(value || '').trim().toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').split(/[\\s/:?#]/)[0];
-  if (!raw || raw.length > 253 || !/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$/.test(raw)) return null;
+  let raw = String(value || '').trim().toLowerCase();
+  if (raw.startsWith('https://')) raw = raw.slice(8);
+  else if (raw.startsWith('http://')) raw = raw.slice(7);
+  if (raw.startsWith('www.')) raw = raw.slice(4);
+  raw = raw.split('/')[0].split(':')[0].split('?')[0].split('#')[0];
+  if (!raw || raw.length > 253) return null;
+  const labels = raw.split('.');
+  if (labels.length < 2 || labels.some(label =>
+    !label || label.length > 63 || label.startsWith('-') || label.endsWith('-') ||
+    [...label].some(ch => !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch === '-'))
+  )) return null;
+  const tld = labels[labels.length - 1];
+  if (tld.length < 2 || [...tld].some(ch => ch < 'a' || ch > 'z')) return null;
   return raw;
 }
 

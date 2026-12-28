@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import Fastify from 'fastify';
 import { whatsapp } from './whatsapp/manager.js';
 import { checkDatabaseHealth, getDatabasePool } from './config/database.js';
@@ -100,8 +100,24 @@ if(token){auth.classList.add('hidden');controls.classList.remove('hidden');refre
 export function buildServer() {
   const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' } });
   const pairingPassword = process.env.GMST_PAIRING_PASSWORD;
-  const dashboardTickets = new Map();
-  const dashboardSessions = new Map();
+  const signDashboardToken = (purpose, issuedAt, nonce) => {
+    const payload = `${purpose}.${issuedAt}.${nonce}`;
+    const signature = createHmac('sha256', pairingPassword || 'unconfigured').update(payload).digest('base64url');
+    return `${Buffer.from(payload).toString('base64url')}.${signature}`;
+  };
+  const verifyDashboardToken = (token, purpose, maxAgeMs) => {
+    try {
+      const [encoded, signature] = String(token || '').split('.');
+      if (!encoded || !signature) return false;
+      const payload = Buffer.from(encoded, 'base64url').toString();
+      const [actualPurpose, issuedAtText, nonce] = payload.split('.');
+      const issuedAt = Number(issuedAtText);
+      if (actualPurpose !== purpose || !nonce || !Number.isFinite(issuedAt) || issuedAt > Date.now() + 30000 || Date.now() - issuedAt > maxAgeMs) return false;
+      const expected = createHmac('sha256', pairingPassword || 'unconfigured').update(payload).digest();
+      const supplied = Buffer.from(signature, 'base64url');
+      return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+    } catch { return false; }
+  };
   app.get('/health', async () => ({ ok: true, service: 'gmst-whatsapp-bot' }));
   app.get('/', async (_request, reply) => reply.type('text/html; charset=utf-8').send(pairingPage));
   app.get('/pair', async (_request, reply) => reply.type('text/html; charset=utf-8').send(pairingPage));
@@ -111,11 +127,8 @@ export function buildServer() {
     reply.header('Expires', '0');
     const ticket = String(request.query?.ticket || '');
     if (ticket) {
-      const expiresAt = dashboardTickets.get(ticket);
-      dashboardTickets.delete(ticket);
-      if (!expiresAt || expiresAt < Date.now()) return reply.code(401).type('text/plain').send('This dashboard link has expired. Return to pairing and try again.');
-      const session = randomBytes(32).toString('hex');
-      dashboardSessions.set(session, Date.now() + 12 * 60 * 60 * 1000);
+      if (!verifyDashboardToken(ticket, 'ticket', 120000)) return reply.code(401).type('text/plain').send('This dashboard link has expired or is invalid. Return to pairing and try again.');
+      const session = signDashboardToken('session', Date.now(), randomBytes(18).toString('base64url'));
       reply.header('Set-Cookie', 'gmst_dashboard_session=' + session + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200; Secure');
     }
     return reply.type('text/html; charset=utf-8').send(dashboardPage);
@@ -128,21 +141,17 @@ export function buildServer() {
     if (!pairingPassword) return reply.code(503).send({ error: 'Pairing password is not configured.' });
     const cookies = Object.fromEntries(String(request.headers.cookie || '').split(';').map(part => { const i = part.indexOf('='); return i < 0 ? ['', ''] : [part.slice(0, i).trim(), part.slice(i + 1).trim()]; }).filter(([key]) => key));
     const session = cookies.gmst_dashboard_session;
-    const expiry = session ? dashboardSessions.get(session) : 0;
-    if (session && expiry && expiry > Date.now()) return;
-    if (session) dashboardSessions.delete(session);
+    if (session && verifyDashboardToken(session, 'session', 12 * 60 * 60 * 1000)) return;
     if (request.headers.authorization !== `Bearer ${pairingPassword}`) return reply.code(401).send({ error: 'Incorrect password.' });
   });
   app.post('/api/dashboard/entry-ticket', async (request, reply) => {
     if (!pairingPassword || request.headers.authorization !== `Bearer ${pairingPassword}`) return reply.code(401).send({ error: 'Incorrect password.' });
-    const ticket = randomBytes(24).toString('hex');
-    dashboardTickets.set(ticket, Date.now() + 120000);
-    return { url: '/dashboard?ticket=' + ticket };
+    const ticket = signDashboardToken('ticket', Date.now(), randomBytes(18).toString('base64url'));
+    return { url: '/dashboard?ticket=' + encodeURIComponent(ticket) };
   });
   app.post('/api/dashboard/logout', async (request, reply) => {
     const cookies = Object.fromEntries(String(request.headers.cookie || '').split(';').map(part => { const i = part.indexOf('='); return i < 0 ? ['', ''] : [part.slice(0, i).trim(), part.slice(i + 1).trim()]; }).filter(([key]) => key));
     const session = cookies.gmst_dashboard_session;
-    if (session) dashboardSessions.delete(session);
     reply.header('Set-Cookie', 'gmst_dashboard_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure');
     return { ok: true };
   });

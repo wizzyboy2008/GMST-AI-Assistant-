@@ -273,7 +273,11 @@ export function buildServer() {
               COALESCE(ct.display_name,ct.push_name,ct.phone_number,m.sender_jid) AS "senderName",
               body, message_type AS type, from_me AS "fromMe", sent_at AS "sentAt",
               ma.id AS "mediaId", ma.original_filename AS "fileName", ma.mime_type AS "mimeType",
-              ma.metadata->>'caption' AS caption
+              ma.metadata->>'caption' AS caption,
+              m.raw_metadata->>'quotedMessageId' AS "quotedMessageId",
+              m.raw_metadata->>'quotedMessageBody' AS "quotedMessageBody",
+              m.raw_metadata->>'quotedSenderName' AS "quotedSenderName",
+              m.raw_metadata->>'quotedType' AS "quotedType"
        FROM messages m LEFT JOIN contacts ct ON ct.whatsapp_jid=m.sender_jid
        LEFT JOIN media_assets ma ON ma.message_id=m.id
        WHERE m.chat_id=$1 AND m.deleted_at IS NULL
@@ -318,8 +322,54 @@ export function buildServer() {
     let storedType = 'text';
     let storedBody = text;
     let metadata = {};
+    let quoted = null;
+    const quotedMessageId = String(input.quotedMessageId || '').trim();
+    if (quotedMessageId) {
+      const quoteResult = await db.query(
+        `SELECT m.whatsapp_message_id,m.sender_jid,m.from_me,m.body,m.message_type,
+                COALESCE(ct.display_name,ct.push_name,ct.phone_number,m.sender_jid) AS sender_name
+         FROM messages m LEFT JOIN contacts ct ON ct.whatsapp_jid=m.sender_jid
+         WHERE m.id=$1 AND m.chat_id=$2 AND m.deleted_at IS NULL`,
+        [quotedMessageId, chat.rows[0].id]
+      );
+      if (!quoteResult.rowCount || !quoteResult.rows[0].whatsapp_message_id) {
+        return reply.code(400).send({ error: 'The message you are replying to is no longer available.' });
+      }
+      const q = quoteResult.rows[0];
+      const quoteText = q.body || (q.message_type === 'image' ? '[Image]' : q.message_type === 'video' ? '[Video]' : q.message_type === 'audio' ? '[Voice note]' : q.message_type === 'file' ? '[File]' : '[Message]');
+      quoted = {
+        key: {
+          remoteJid: chat.rows[0].whatsapp_chat_jid,
+          fromMe: Boolean(q.from_me),
+          id: q.whatsapp_message_id,
+          ...(q.sender_jid ? { participant: q.sender_jid } : {})
+        },
+        message: { conversation: quoteText }
+      };
+      metadata.quotedMessageId = quotedMessageId;
+      metadata.quotedMessageBody = quoteText;
+      metadata.quotedSenderName = q.sender_name || q.sender_jid || 'Participant';
+      metadata.quotedType = q.message_type || 'text';
+    }
+    let mentionJids = [];
+    if (Array.isArray(input.mentions) && input.mentions.length) {
+      const candidates = [...new Set(input.mentions.map(value => String(value).trim()).filter(value => /^\\d+@s\\.whatsapp\\.net$/.test(value)))].slice(0, 20);
+      if (candidates.length) {
+        const groupCheck = await db.query(
+          "SELECT 1 FROM chats WHERE id=$1 AND chat_type='group'",
+          [chat.rows[0].id]
+        );
+        if (groupCheck.rowCount) {
+          const valid = await db.query(
+            'SELECT participant_jid FROM group_participants WHERE chat_id=$1 AND participant_jid=ANY($2::text[]) AND removed_at IS NULL',
+            [chat.rows[0].id, candidates]
+          );
+          mentionJids = valid.rows.map(row => row.participant_jid);
+        }
+      }
+    }
     if (kind === 'text') {
-      content = { text };
+      content = { text, ...(mentionJids.length ? { mentions: mentionJids } : {}) };
     } else {
       const allowedKinds = ['image', 'video', 'audio', 'file'];
       if (!allowedKinds.includes(kind)) return reply.code(400).send({ error: 'Unsupported attachment type.' });
@@ -352,13 +402,13 @@ export function buildServer() {
       }
       storedType = kind;
     }
-    const sent = await whatsapp.sock.sendMessage(chat.rows[0].whatsapp_chat_jid, content);
+    const sent = await whatsapp.sock.sendMessage(chat.rows[0].whatsapp_chat_jid, content, quoted ? { quoted } : undefined);
     const saved = await db.query(
       `INSERT INTO messages (whatsapp_message_id,chat_id,sender_jid,message_type,body,from_me,sent_at,raw_metadata)
        VALUES ($1,$2,$3,$4,$5,true,now(),$6::jsonb)
        ON CONFLICT (chat_id,whatsapp_message_id) DO NOTHING
        RETURNING id`,
-      [sent?.key?.id || null, chat.rows[0].id, whatsapp.sock.user?.id || null, storedType, storedBody, JSON.stringify(metadata)]
+      [sent?.key?.id || null, chat.rows[0].id, whatsapp.sock.user?.id || null, storedType, storedBody, JSON.stringify({ ...metadata, mentions: mentionJids })]
     );
     const messageId = saved.rows[0]?.id;
     if (kind !== 'text' && messageId) {

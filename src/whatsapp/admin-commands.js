@@ -180,10 +180,23 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
     const requested = [...new Set(args.participant_jids.map(value => String(value || '').trim()).filter(Boolean))];
     if (requested.length !== args.participant_jids.length) throw new Error('One or more tagged participants were invalid or duplicated.');
     const participants = requested.map(jid => {
-      const match = (currentGroup.participants || []).find(p =>
-        sameWhatsAppUser([jid], [p.id, p.lid, p.phoneNumber])
-      );
-      if (!match) throw new Error('Every person added must be an explicitly tagged member of this current group. I could not verify: ' + jid);
+      const raw = String(jid).trim();
+      const bareDigits = /^\\d{7,20}$/.test(raw) ? raw : null;
+      // Some model/tool-call paths strip the @lid/@s.whatsapp.net suffix.
+      // Resolve a bare numeric identifier only by exact local-part equality
+      // against WhatsApp's live participant metadata; never infer or fabricate a JID.
+      const matches = (currentGroup.participants || []).filter(p => {
+        if (sameWhatsAppUser([raw], [p.id, p.lid, p.phoneNumber])) return true;
+        if (!bareDigits) return false;
+        return [p.id, p.lid, p.phoneNumber].some(value => {
+          if (!value) return false;
+          const local = String(value).split('@')[0].split(':')[0];
+          return /^\\d{7,20}$/.test(local) && local === bareDigits;
+        });
+      });
+      if (!matches.length) throw new Error('Every person added must be an explicitly tagged member of this current group. I could not match the supplied identifier to a live group participant.');
+      if (matches.length > 1) throw new Error('The supplied numeric participant identifier matches more than one group record. Please tag that member again so WhatsApp supplies an unambiguous mention.');
+      const match = matches[0];
       // Baileys may expose the same person as an @lid and a phone JID.
       // Prefer the verified phone JID for groupCreate; never derive a phone from an LID.
       const candidates = [match.phoneNumber, match.id, match.lid].filter(Boolean).map(value => String(value).trim());

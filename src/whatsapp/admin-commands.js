@@ -66,6 +66,29 @@ function sameWhatsAppUser(leftValues, rightValues) {
   return rightValues.flatMap(jidAliases).some(value => left.has(value));
 }
 
+async function resolveParticipantDisplayName(participant) {
+  const ids = [participant?.id, participant?.lid, participant?.phoneNumber].filter(Boolean);
+  const digits = ids.map(value =>
+    String(value).split('@')[0].split(':')[0].replace(/[^0-9]/g, '')
+  ).filter(Boolean);
+  const saved = await db().query(
+    `SELECT display_name,push_name FROM contacts
+     WHERE whatsapp_jid = ANY($1::text[])
+        OR whatsapp_lid = ANY($1::text[])
+        OR phone_number = ANY($2::text[])
+     ORDER BY CASE WHEN display_name IS NOT NULL AND display_name <> '' THEN 0
+                   WHEN push_name IS NOT NULL AND push_name <> '' THEN 1 ELSE 2 END
+     LIMIT 1`,
+    [ids, digits]
+  ).catch(() => ({ rows: [] }));
+  const row = saved.rows[0] || {};
+  const name = [row.display_name, row.push_name, participant?.notify,
+    participant?.name, participant?.verifiedName]
+    .map(value => String(value || '').trim())
+    .find(value => value && !value.includes('@') && !/^\+?[0-9\s()-]+$/.test(value));
+  return name || null;
+}
+
 async function isCurrentGroupAdmin(sock, groupJid, senderJid) {
   if (!senderJid) return false;
   const metadata = await sock.groupMetadata(groupJid);
@@ -222,18 +245,7 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
     const describeParticipant = async (participant) => {
       const ids = [participant?.id, participant?.lid, participant?.phoneNumber].filter(Boolean);
       const digits = ids.map(value => String(value).split('@')[0].split(':')[0].replace(/[^0-9]/g, '')).filter(Boolean);
-      const saved = await db().query(
-        `SELECT display_name,push_name FROM contacts
-         WHERE whatsapp_jid = ANY($1::text[])
-            OR whatsapp_lid = ANY($1::text[])
-            OR phone_number = ANY($2::text[])
-         ORDER BY CASE WHEN display_name IS NOT NULL AND display_name <> '' THEN 0 ELSE 1 END
-         LIMIT 1`,
-        [ids, digits]
-      ).catch(() => ({ rows: [] }));
-      const row = saved.rows[0] || {};
-      const label = participant?.notify || participant?.name || participant?.verifiedName ||
-        row.display_name || row.push_name;
+      const label = await resolveParticipantDisplayName(participant);
       return {
         label: label || 'WhatsApp contact name unavailable',
         jid: participant?.id || participant?.phoneNumber || participant?.lid || null
@@ -300,11 +312,12 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
     if ((args.action === 'promote') !== confirmed) {
       throw new Error('WhatsApp did not confirm the requested admin-role change. Please check the group participant list.');
     }
-    const label = participant.notify || participant.name || participant.verifiedName || participant.phoneNumber || participant.id;
+    const label = await resolveParticipantDisplayName(participant);
     await audit(stored, 'group_member_admin_role_updated', { memberJid: participant.id, action: args.action, verified: true });
+    const displayLabel = label || 'The tagged member';
     return args.action === 'promote'
-      ? 'Confirmed by WhatsApp: ' + label + ' is now a group admin.'
-      : 'Confirmed by WhatsApp: ' + label + ' is no longer a group admin.';
+      ? 'Confirmed by WhatsApp: ' + displayLabel + ' is now a group admin.'
+      : 'Confirmed by WhatsApp: ' + displayLabel + ' is no longer a group admin.';
   }
 
   if (toolName === 'get_group_settings') {

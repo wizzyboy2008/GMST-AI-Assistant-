@@ -8,8 +8,9 @@ import { generateAIReply } from '../ai/client.js';
 
 const db = () => getDatabasePool();
 const activePolls = new Map();
-const closeTimers = new Map();
+const questionTimers = new Map();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const DEFAULT_QUESTION_MINUTES = 5;
 
 function encode(value) {
   if (value instanceof Uint8Array) return { __bytes: Array.from(value) };
@@ -37,148 +38,99 @@ function parseJson(text) {
   const end = cleaned.lastIndexOf('}');
   return JSON.parse(start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned);
 }
-function scheduleClose(sock, quizId, chatJid, closesAt) {
-  clearTimeout(closeTimers.get(quizId));
-  const delay = Math.max(0, new Date(closesAt).getTime() - Date.now());
-  const timer = setTimeout(() => closeQuiz(sock, quizId, chatJid).catch(e => console.error('Quiz close failed:', e.message)), delay);
-  timer.unref?.();
-  closeTimers.set(quizId, timer);
+
+async function publishQuestion(sock, quizId, chatJid, questionId) {
+  const result = await db().query(
+    `SELECT qq.id,qq.question_text,qq.question_order,qq.poll_closes_at,
+            array_agg(qo.option_text ORDER BY qo.option_order) AS options
+     FROM quiz_questions qq JOIN quiz_options qo ON qo.question_id=qq.id
+     WHERE qq.id=$1 GROUP BY qq.id`, [questionId]
+  );
+  if (!result.rowCount) throw new Error('Quiz question was not found.');
+  const q = result.rows[0];
+  const closesAt = new Date(Date.now() + DEFAULT_QUESTION_MINUTES * 60000);
+  await sock.sendMessage(chatJid, {
+    text: `📝 *Question ${q.question_order}*\nYou have ${DEFAULT_QUESTION_MINUTES} minutes to vote. Choose one option in the poll below.`
+  });
+  const sent = await sock.sendMessage(chatJid, {
+    poll: { name: `Q${q.question_order}. ${q.question_text}`.slice(0,255), values: q.options, selectableCount: 1 }
+  });
+  if (!sent?.key?.id) throw new Error('WhatsApp did not return a poll message ID.');
+  const pollData = encode({ key: sent.key, message: sent.message, messageTimestamp: sent.messageTimestamp });
+  await db().query(
+    'UPDATE quiz_questions SET poll_message_id=$1,poll_data=$2::jsonb,poll_opened_at=now(),poll_closes_at=$3,revealed_at=NULL WHERE id=$4',
+    [sent.key.id, JSON.stringify(pollData), closesAt, questionId]
+  );
+  activePolls.set(sent.key.id, {
+    quizId, questionId, poll: sent,
+    closesAt: closesAt.toISOString(), chatJid
+  });
+  scheduleQuestion(sock, quizId, chatJid, questionId, closesAt);
+  console.log(`Quiz ${quizId}: question ${q.question_order} published; voting closes at ${closesAt.toISOString()}.`);
 }
 
-export async function createQuiz(sock, accountId, chatId, chatJid, prompt) {
-  const countMatch = prompt.match(/\b(\d{1,2})\s*(?:questions?|qns?)\b/i);
-  const count = Math.min(20, Math.max(1, Number(countMatch?.[1] || 10)));
-  const durationMatch = prompt.match(/\b(\d{1,3})\s*(?:minutes?|mins?)\b/i);
-  const durationMinutes = Math.min(180, Math.max(5, Number(durationMatch?.[1] || 30)));
-  const topic = prompt
-    .replace(/^.*?\b(?:create|make|set\s*up|prepare)\s+(?:a\s+)?quiz\s*(?:on|about|for)?\s*/i, '')
-    .replace(/\b\d{1,2}\s*(?:questions?|qns?)\b/i, '').trim() || prompt;
+function scheduleQuestion(sock, quizId, chatJid, questionId, closesAt) {
+  const old = questionTimers.get(quizId);
+  if (old) clearTimeout(old);
+  const delay = Math.max(0, new Date(closesAt).getTime() - Date.now());
+  const timer = setTimeout(() => revealAndAdvance(sock, quizId, chatJid, questionId)
+    .catch(error => console.error('Quiz question progression failed:', error.message)), delay);
+  timer.unref?.();
+  questionTimers.set(quizId, timer);
+}
 
-  const raw = await generateAIReply(
-    `Create a ${count}-question multiple-choice educational quiz about: ${topic}. Return ONLY valid JSON with shape {"title":"...","description":"...","questions":[{"question":"...","options":["A","B","C","D"],"correctIndex":0,"explanation":"..."}]}. Exactly ${count} questions, exactly four distinct options each, correctIndex integer 0-3. Make questions accurate, clear, age-appropriate, and non-repetitive. Do not include markdown.`,
-    [],
-    { systemPrompt: 'You are a careful educational assessment author. Output valid JSON only.', timeoutMs: 60000, maxTokens: 5000 }
-  );
-  const quiz = parseJson(raw);
-  if (!Array.isArray(quiz.questions) || quiz.questions.length !== count) throw new Error('AI did not return the requested number of questions.');
-  for (const q of quiz.questions) {
-    if (typeof q.question !== 'string' || !Array.isArray(q.options) || q.options.length !== 4 ||
-        new Set(q.options.map(x => String(x).trim())).size !== 4 ||
-        !Number.isInteger(q.correctIndex) || q.correctIndex < 0 || q.correctIndex > 3) {
-      throw new Error('AI returned an invalid question or answer set.');
-    }
-    q.options = q.options.map(x => String(x).trim().slice(0, 100));
-    q.question = q.question.trim().slice(0, 220);
-  }
-
-  const closesAt = new Date(Date.now() + durationMinutes * 60000);
+async function revealAndAdvance(sock, quizId, chatJid, questionId) {
   const client = await db().connect();
-  let quizId;
-  let questions = [];
+  let q;
   try {
     await client.query('BEGIN');
-    const inserted = await client.query(
-      "INSERT INTO quizzes (title,description,chat_id,status,opens_at,closes_at,settings) VALUES ($1,$2,$3,'open',now(),$4,$5::jsonb) RETURNING id",
-      [String(quiz.title || topic).slice(0,200), quiz.description || null, chatId, closesAt, JSON.stringify({ question_count: count, duration_minutes: durationMinutes, source: 'whatsapp' })]
+    const lock = await client.query(
+      'SELECT id,question_text,explanation,question_order,quiz_id FROM quiz_questions WHERE id=$1 AND revealed_at IS NULL FOR UPDATE',
+      [questionId]
     );
-    quizId = inserted.rows[0].id;
-    for (let i=0;i<quiz.questions.length;i++) {
-      const q = quiz.questions[i];
-      const qr = await client.query(
-        'INSERT INTO quiz_questions (quiz_id,question_text,explanation,question_order,points) VALUES ($1,$2,$3,$4,1) RETURNING id',
-        [quizId,q.question,q.explanation || null,i+1]
-      );
-      const questionId = qr.rows[0].id;
-      questions.push({ id: questionId, ...q, order: i+1 });
-      for (let j=0;j<4;j++) {
-        await client.query(
-          'INSERT INTO quiz_options (question_id,option_text,option_key,is_correct,option_order) VALUES ($1,$2,$3,$4,$5)',
-          [questionId,q.options[j],String.fromCharCode(65+j),j===q.correctIndex,j+1]
-        );
-      }
-    }
+    if (!lock.rowCount) { await client.query('COMMIT'); return; }
+    q = lock.rows[0];
+    const correct = await client.query(
+      'SELECT option_key,option_text FROM quiz_options WHERE question_id=$1 AND is_correct=true LIMIT 1',
+      [questionId]
+    );
+    const totals = await client.query(
+      `SELECT COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE qo.is_correct)::int AS correct
+       FROM quiz_votes v JOIN quiz_options qo ON qo.id=v.option_id
+       WHERE v.question_id=$1`, [questionId]
+    );
+    await client.query('UPDATE quiz_questions SET revealed_at=now() WHERE id=$1', [questionId]);
+    q.correctKey = correct.rows[0]?.option_key || '—';
+    q.correctText = correct.rows[0]?.option_text || 'Answer unavailable';
+    q.votes = totals.rows[0];
     await client.query('COMMIT');
-  } catch (e) {
+  } catch (error) {
     await client.query('ROLLBACK');
-    throw e;
+    throw error;
   } finally { client.release(); }
 
-  await sock.sendMessage(chatJid, { text: `📚 *${quiz.title || topic}*\n${quiz.description || 'Your GMST AI quiz is starting now.'}\n\n📝 ${count} questions • 4 options each\n⏳ Voting closes in ${durationMinutes} minutes.\n\nSelect one answer in each WhatsApp poll. Your score will be shared when the quiz closes.` });
-  let sentCount = 0;
-  for (const q of questions) {
-    try {
-      const sent = await sock.sendMessage(chatJid, {
-        poll: { name: `Q${q.order}. ${q.question}`.slice(0,255), values: q.options, selectableCount: 1 }
-      });
-      if (!sent?.key?.id) throw new Error('WhatsApp did not return a poll message ID.');
-      const pollData = encode({ key: sent.key, message: sent.message, messageTimestamp: sent.messageTimestamp });
-      await db().query('UPDATE quiz_questions SET poll_message_id=$1,poll_data=$2::jsonb WHERE id=$3',
-        [sent.key.id, JSON.stringify(pollData), q.id]);
-      activePolls.set(sent.key.id, { quizId, questionId: q.id, poll: sent });
-      sentCount++;
-      await sleep(1200);
-    } catch (e) {
-      console.error('Quiz poll send failed:', e.message);
-    }
-  }
-  if (sentCount !== count) {
-    await db().query("UPDATE quizzes SET status='cancelled',updated_at=now() WHERE id=$1", [quizId]);
-    await sock.sendMessage(chatJid, { text: `⚠️ I could publish only ${sentCount} of ${count} polls. This quiz has been cancelled; please try again.` });
-    throw new Error(`Only ${sentCount} of ${count} quiz polls were published.`);
-  }
-  scheduleClose(sock, quizId, chatJid, closesAt);
-  console.log(`Quiz ${quizId} published: ${sentCount} native polls.`);
-}
+  await sock.sendMessage(chatJid, {
+    text: `⏰ *Time is up for Question ${q.question_order}!*\n\n✅ *Correct answer: ${q.correctKey} — ${q.correctText}*\n\n💡 *Explanation:* ${q.explanation || 'This is the correct option based on the topic.'}\n\n📊 Votes recorded: ${q.votes.total}`
+  });
 
-export async function handleQuizPollUpdates(sock, updates) {
-  for (const { key, update } of updates || []) {
-    const pollId = key?.id;
-    const entry = activePolls.get(pollId);
-    if (!entry || !update?.pollUpdates?.length) continue;
-    try {
-      for (const vote of update.pollUpdates) updateMessageWithPollUpdate(entry.poll, vote);
-      const aggregates = getAggregateVotesInPollMessage(entry.poll, sock.user?.id) || [];
-      const client = await db().connect();
-      try {
-        await client.query('BEGIN');
-        await client.query('DELETE FROM quiz_votes WHERE question_id=$1', [entry.questionId]);
-        for (const group of aggregates) {
-          const option = await client.query(
-            'SELECT id FROM quiz_options WHERE question_id=$1 AND option_text=$2',
-            [entry.questionId, group.name]
-          );
-          if (!option.rowCount) continue;
-          for (const voter of group.voters || []) {
-            await client.query(
-              'INSERT INTO quiz_votes (question_id,option_id,voter_jid,poll_vote_id) VALUES ($1,$2,$3,$4) ON CONFLICT (question_id,voter_jid) DO UPDATE SET option_id=EXCLUDED.option_id,poll_vote_id=EXCLUDED.poll_vote_id,voted_at=now()',
-              [entry.questionId,option.rows[0].id,voter,pollId]
-            );
-          }
-        }
-        await client.query('UPDATE quiz_questions SET poll_data=$1::jsonb WHERE id=$2',
-          [JSON.stringify(encode(entry.poll)),entry.questionId]);
-        await client.query('COMMIT');
-      } catch (e) { await client.query('ROLLBACK'); throw e; }
-      finally { client.release(); }
-    } catch (e) { console.error('Quiz vote processing failed:', e.message); }
-  }
-}
-
-export async function resumeActiveQuizzes(sock) {
-  const result = await db().query(
-    "SELECT q.id AS quiz_id,q.closes_at,c.whatsapp_chat_jid,qq.id,qq.poll_data FROM quizzes q JOIN chats c ON c.id=q.chat_id JOIN quiz_questions qq ON qq.quiz_id=q.id WHERE q.status='open' AND qq.poll_message_id IS NOT NULL"
+  const next = await db().query(
+    'SELECT id,question_order FROM quiz_questions WHERE quiz_id=$1 AND question_order>$2 ORDER BY question_order ASC LIMIT 1',
+    [quizId, q.question_order]
   );
-  const byQuiz = new Map();
-  for (const row of result.rows) {
-    const entry = restorePoll(row);
-    if (entry?.poll?.key?.id) activePolls.set(entry.poll.key.id, entry);
-    if (!byQuiz.has(row.quiz_id)) byQuiz.set(row.quiz_id, { closesAt: row.closes_at, jid: row.whatsapp_chat_jid });
+  if (next.rowCount) {
+    await sleep(2500);
+    await publishQuestion(sock, quizId, chatJid, next.rows[0].id);
+    return;
   }
-  for (const [id, info] of byQuiz) scheduleClose(sock,id,info.jid,info.closesAt);
+  await finishQuiz(sock, quizId, chatJid);
 }
 
-async function closeQuiz(sock, quizId, chatJid) {
-  const result = await db().query("UPDATE quizzes SET status='closed',updated_at=now() WHERE id=$1 AND status='open' RETURNING title", [quizId]);
+async function finishQuiz(sock, quizId, chatJid) {
+  const result = await db().query(
+    "UPDATE quizzes SET status='closed',updated_at=now() WHERE id=$1 AND status='open' RETURNING title",
+    [quizId]
+  );
   if (!result.rowCount) return;
   const scores = await db().query(
     `SELECT v.voter_jid,
@@ -197,9 +149,133 @@ async function closeQuiz(sock, quizId, chatJid) {
     ? scores.rows.map((r,i)=>`${i+1}. @${r.voter_jid.split('@')[0]} — ${Number(r.score)}/${Number(total.rows[0].count)} (${r.answered} answered)`)
     : ['No votes were recorded.'];
   await sock.sendMessage(chatJid, {
-    text: `🏁 *Quiz closed: ${result.rows[0].title}*\n\n*Scores*\n${lines.join('\n')}`,
+    text: `🏁 *Quiz completed: ${result.rows[0].title}*\n\n*Final leaderboard*\n${lines.join('\n')}`,
     mentions: scores.rows.map(r=>r.voter_jid)
   });
   for (const [id,entry] of activePolls) if (entry.quizId===quizId) activePolls.delete(id);
-  closeTimers.delete(quizId);
+  const timer = questionTimers.get(quizId);
+  if (timer) clearTimeout(timer);
+  questionTimers.delete(quizId);
+}
+
+export async function createQuiz(sock, accountId, chatId, chatJid, prompt) {
+  const countMatch = prompt.match(/\b(\d{1,2})\s*(?:questions?|qns?)\b/i);
+  const count = Math.min(20, Math.max(1, Number(countMatch?.[1] || 10)));
+  const topic = prompt
+    .replace(/^.*?\b(?:create|make|set\s*up|prepare)\s+(?:a\s+)?quiz\s*(?:on|about|for)?\s*/i, '')
+    .replace(/\b\d{1,2}\s*(?:questions?|qns?)\b/i, '').trim() || prompt;
+
+  const raw = await generateAIReply(
+    `Create a ${count}-question multiple-choice educational quiz about: ${topic}. Return ONLY valid JSON with shape {"title":"...","description":"...","questions":[{"question":"...","options":["A","B","C","D"],"correctIndex":0,"explanation":"..."}]}. Exactly ${count} questions, exactly four distinct options each, correctIndex integer 0-3. Explanations must briefly teach why the correct answer is right. Make questions accurate, age-appropriate, and non-repetitive. Do not include markdown.`,
+    [],
+    { systemPrompt: 'You are a careful educational assessment author. Output valid JSON only.', timeoutMs: 60000, maxTokens: 5000 }
+  );
+  const quiz = parseJson(raw);
+  if (!Array.isArray(quiz.questions) || quiz.questions.length !== count) throw new Error('AI did not return the requested number of questions.');
+  for (const q of quiz.questions) {
+    if (typeof q.question !== 'string' || !Array.isArray(q.options) || q.options.length !== 4 ||
+        new Set(q.options.map(x => String(x).trim())).size !== 4 ||
+        !Number.isInteger(q.correctIndex) || q.correctIndex < 0 || q.correctIndex > 3) {
+      throw new Error('AI returned an invalid question or answer set.');
+    }
+    q.options = q.options.map(x => String(x).trim().slice(0,100));
+    q.question = q.question.trim().slice(0,220);
+    q.explanation = String(q.explanation || '').trim().slice(0,700);
+  }
+
+  const client = await db().connect();
+  let quizId;
+  const questions = [];
+  try {
+    await client.query('BEGIN');
+    const inserted = await client.query(
+      "INSERT INTO quizzes (title,description,chat_id,status,opens_at,closes_at,settings) VALUES ($1,$2,$3,'open',now(),now()+($4::text || ' minutes')::interval,$5::jsonb) RETURNING id",
+      [String(quiz.title || topic).slice(0,200),quiz.description || null,chatId,count*DEFAULT_QUESTION_MINUTES,
+       JSON.stringify({question_count:count,minutes_per_question:DEFAULT_QUESTION_MINUTES,source:'whatsapp',sequential:true})]
+    );
+    quizId = inserted.rows[0].id;
+    for (let i=0;i<quiz.questions.length;i++) {
+      const q = quiz.questions[i];
+      const qr = await client.query(
+        'INSERT INTO quiz_questions (quiz_id,question_text,explanation,question_order,points) VALUES ($1,$2,$3,$4,1) RETURNING id',
+        [quizId,q.question,q.explanation,i+1]
+      );
+      const questionId = qr.rows[0].id;
+      questions.push({id:questionId,order:i+1});
+      for (let j=0;j<4;j++) {
+        await client.query(
+          'INSERT INTO quiz_options (question_id,option_text,option_key,is_correct,option_order) VALUES ($1,$2,$3,$4,$5)',
+          [questionId,q.options[j],String.fromCharCode(65+j),j===q.correctIndex,j+1]
+        );
+      }
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally { client.release(); }
+
+  await sock.sendMessage(chatJid, {
+    text: `📚 *${quiz.title || topic}*\n${quiz.description || 'Your GMST AI interactive quiz is starting!'}\n\n📝 ${count} questions • 4 options per question\n⏱️ Each question stays open for 5 minutes.\n📣 After each question, I will reveal the correct answer and explain it before sending the next one.\n\nLet's begin!`
+  });
+  try {
+    await publishQuestion(sock,quizId,chatJid,questions[0].id);
+  } catch (error) {
+    await db().query("UPDATE quizzes SET status='cancelled',updated_at=now() WHERE id=$1",[quizId]);
+    throw error;
+  }
+  console.log(`Quiz ${quizId} started in sequential mode with ${count} questions.`);
+}
+
+export async function handleQuizPollUpdates(sock, updates) {
+  for (const { key, update } of updates || []) {
+    const entry = activePolls.get(key?.id);
+    if (!entry || !update?.pollUpdates?.length) continue;
+    if (Date.now() >= new Date(entry.closesAt).getTime()) continue;
+    try {
+      for (const vote of update.pollUpdates) updateMessageWithPollUpdate(entry.poll,vote);
+      const aggregates = getAggregateVotesInPollMessage(entry.poll,sock.user?.id) || [];
+      const client = await db().connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('DELETE FROM quiz_votes WHERE question_id=$1',[entry.questionId]);
+        for (const group of aggregates) {
+          const option = await client.query(
+            'SELECT id FROM quiz_options WHERE question_id=$1 AND option_text=$2',
+            [entry.questionId,group.name]
+          );
+          if (!option.rowCount) continue;
+          for (const voter of group.voters || []) {
+            await client.query(
+              'INSERT INTO quiz_votes (question_id,option_id,voter_jid,poll_vote_id) VALUES ($1,$2,$3,$4) ON CONFLICT (question_id,voter_jid) DO UPDATE SET option_id=EXCLUDED.option_id,poll_vote_id=EXCLUDED.poll_vote_id,voted_at=now()',
+              [entry.questionId,option.rows[0].id,voter,key.id]
+            );
+          }
+        }
+        await client.query(
+          'UPDATE quiz_questions SET poll_data=$1::jsonb WHERE id=$2',
+          [JSON.stringify(encode(entry.poll)),entry.questionId]
+        );
+        await client.query('COMMIT');
+      } catch (error) { await client.query('ROLLBACK'); throw error; }
+      finally { client.release(); }
+    } catch (error) { console.error('Quiz vote processing failed:',error.message); }
+  }
+}
+
+export async function resumeActiveQuizzes(sock) {
+  const result = await db().query(
+    `SELECT q.id AS quiz_id,c.whatsapp_chat_jid,qq.id,qq.poll_data,qq.poll_closes_at
+     FROM quizzes q JOIN chats c ON c.id=q.chat_id
+     JOIN quiz_questions qq ON qq.quiz_id=q.id
+     WHERE q.status='open' AND qq.poll_message_id IS NOT NULL AND qq.revealed_at IS NULL`
+  );
+  for (const row of result.rows) {
+    const entry = restorePoll(row);
+    if (!entry?.poll?.key?.id) continue;
+    entry.closesAt = row.poll_closes_at;
+    entry.chatJid = row.whatsapp_chat_jid;
+    activePolls.set(entry.poll.key.id,entry);
+    scheduleQuestion(sock,row.quiz_id,row.whatsapp_chat_jid,row.id,row.poll_closes_at);
+  }
 }

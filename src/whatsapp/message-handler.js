@@ -305,11 +305,32 @@ export async function syncGroupMetadata(sock, groupJid) {
   }
 }
 
+function jidAliases(value) {
+  if (!value) return [];
+  const raw = String(value).trim().toLowerCase();
+  const aliases = new Set([raw]);
+  if (raw.includes('@')) {
+    const [local, server] = raw.split('@');
+    const cleanLocal = local.split(':')[0];
+    aliases.add(`${cleanLocal}@${server}`);
+    if (server === 's.whatsapp.net') aliases.add(cleanLocal.replace(/[^0-9]/g, ''));
+  } else if (/^\\+?[0-9]+$/.test(raw)) {
+    aliases.add(raw.replace(/[^0-9]/g, ''));
+  }
+  aliases.delete('');
+  return [...aliases];
+}
+function sameWhatsAppUser(leftValues, rightValues) {
+  const left = new Set(leftValues.flatMap(jidAliases));
+  return rightValues.flatMap(jidAliases).some(value => left.has(value));
+}
 async function isGroupAdmin(sock, groupJid, senderJid) {
   if (!senderJid) return false;
   try {
     const metadata = await sock.groupMetadata(groupJid);
-    const participant = metadata.participants.find(p => [p.id,p.lid,p.phoneNumber].filter(Boolean).includes(senderJid));
+    const participant = metadata.participants.find(p =>
+      sameWhatsAppUser([senderJid], [p.id,p.lid,p.phoneNumber])
+    );
     return Boolean(participant?.admin || participant?.superadmin);
   } catch { return false; }
 }

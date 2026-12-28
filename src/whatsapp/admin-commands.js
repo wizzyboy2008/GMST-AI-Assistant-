@@ -78,7 +78,7 @@ async function resolveParticipantDisplayName(participant) {
   const row = saved.rows[0] || {};
   const name = [row.display_name, row.push_name, participant?.notify, participant?.name, participant?.verifiedName]
     .map(value => String(value || '').trim())
-    .find(value => value && !value.includes('@') && !/^\\+?[0-9\\s()-]+$/.test(value));
+    .find(value => value && !value.includes('@') && ![...value].every(ch => '0123456789+ ()-'.includes(ch)));
   if (name) return name;
 
   // Fall back to a real phone number, never a raw WhatsApp JID or LID.

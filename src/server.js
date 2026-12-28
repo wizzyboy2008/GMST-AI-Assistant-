@@ -34,6 +34,7 @@ button{width:100%;height:49px;border:1px solid #d7ddda;border-radius:12px;backgr
 <div class="status"><span id="dot" class="dot"></span><span id="status">Waiting for connection status…</span></div>
 <div id="qrwrap"><img id="qr" alt="WhatsApp pairing QR code"><p id="qrhint">Open WhatsApp → Linked devices → Link a device</p></div>
 <button id="refresh" class="subbtn" type="button">Refresh connection status</button>
+<a href="/dashboard" style="display:flex;align-items:center;justify-content:center;height:46px;margin-top:10px;border:1px solid #525957;border-radius:12px;background:rgba(255,255,255,.055);color:#dce1de;text-decoration:none;font-size:13px;font-weight:700">Open Phase B dashboard ↗</a>
 <div class="divider"></div>
 <div class="section-title">PAIR WITH PHONE NUMBER</div>
 <p class="hint">Enter the WhatsApp number including country code, without spaces.</p>

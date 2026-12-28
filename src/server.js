@@ -3,15 +3,92 @@ import Fastify from 'fastify';
 import { whatsapp } from './whatsapp/manager.js';
 import { checkDatabaseHealth } from './config/database.js';
 
-const pairingPage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GMST WhatsApp Pairing</title><style>
-:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#0b1220;color:#e5e7eb}*{box-sizing:border-box}body{margin:0;padding:24px;min-height:100vh;display:grid;place-items:center}main{width:min(100%,520px);background:#111c2e;border:1px solid #26354d;border-radius:18px;padding:24px}h1{font-size:24px;margin:0 0 8px}p,small{color:#aab8cc;line-height:1.5}label{display:block;margin:16px 0 6px;font-size:14px}input,button{width:100%;padding:13px;border-radius:10px;border:1px solid #3a4b64;background:#0b1220;color:#fff;font:inherit}button{background:#2563eb;border:0;font-weight:650;margin-top:12px;cursor:pointer}button.secondary{background:#26354d}#qr{display:none;width:min(100%,300px);margin:20px auto;background:white;padding:12px;border-radius:12px}#status{padding:12px;border-radius:10px;background:#0b1220;color:#b8c7dc;white-space:pre-wrap}
-</style></head><body><main><h1>GMST WhatsApp Pairing</h1><p>Enter the private control token to link GMST WhatsApp using QR or phone-number pairing.</p><label for="token">Control token</label><input id="token" type="password" autocomplete="off" placeholder="Paste private control token"><button id="save">Unlock pairing controls</button><section id="controls" hidden><div id="status">Checking connection…</div><img id="qr" alt="WhatsApp QR code"><button class="secondary" id="refresh">Refresh status</button><label for="phone">Phone number with country code</label><input id="phone" inputmode="tel" placeholder="2347XXXXXXXX"><button id="pair">Generate pairing code</button><div id="paircode" style="margin-top:12px;font-size:22px;text-align:center;letter-spacing:3px"></div></section><small>Keep the control token private. Do not share this page while unlocked.</small></main><script>
-const el=id=>document.getElementById(id),controls=el('controls'),statusBox=el('status'),qr=el('qr'),paircode=el('paircode');let token=sessionStorage.getItem('gmst_control_token')||'';el('token').value=token;
-async function api(path,method='GET',body){const r=await fetch(path,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'Request failed: '+r.status);return d}
-async function refresh(){try{const s=await api('/api/status');statusBox.textContent='WhatsApp state: '+s.state+(s.account?'\nAccount: '+(s.account.jid||s.account.id):'\nAccount record pending');if(s.qr){qr.src=s.qr;qr.style.display='block'}else{qr.removeAttribute('src');qr.style.display='none'}if(s.pairingCode)paircode.textContent='Pairing code: '+s.pairingCode}catch(e){statusBox.textContent=e.message}}
-el('save').onclick=async()=>{token=el('token').value.trim();if(!token){statusBox.textContent='Enter the control token first';return}sessionStorage.setItem('gmst_control_token',token);controls.hidden=false;await refresh()};el('refresh').onclick=refresh;
-el('pair').onclick=async()=>{try{const r=await api('/api/whatsapp/pair-code','POST',{phoneNumber:el('phone').value.trim()});paircode.textContent='Pairing code: '+r.code}catch(e){paircode.textContent=e.message}};
-if(token){controls.hidden=false;refresh()}setInterval(()=>{if(token&&!controls.hidden)refresh()},3000);
+const pairingPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#090909"><title>GMST • WhatsApp Link</title>
+<style>
+:root{color-scheme:dark;--bg:#080909;--panel:rgba(25,27,27,.72);--line:rgba(210,215,215,.15);--ash:#c5c9c8;--muted:#858b89;--white:#f4f6f5;--good:#a8c7b2;--bad:#e3a4a4}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:28px 16px;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 5%,#292d2c 0,#121414 34%,#080909 76%);font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--white)}
+body:before{content:"";position:fixed;inset:0;pointer-events:none;background:linear-gradient(120deg,transparent 30%,rgba(255,255,255,.025),transparent 70%);opacity:.7}
+.shell{width:min(100%,470px);position:relative}.brand{display:flex;align-items:center;justify-content:center;gap:12px;margin:0 0 24px}.mark{width:46px;height:46px;border:1px solid rgba(225,230,228,.55);border-radius:15px;display:grid;place-items:center;background:linear-gradient(145deg,#343837,#111313);box-shadow:0 8px 30px #0009,inset 0 1px #ffffff25;color:#e4e8e6;font-size:14px;font-weight:800;letter-spacing:-1px}.brandname{font-size:19px;font-weight:750;letter-spacing:3px}.brandtag{font-size:9px;color:#929997;letter-spacing:3px;margin-top:3px}
+.panel{padding:27px;border:1px solid var(--line);border-radius:25px;background:linear-gradient(145deg,rgba(39,42,41,.78),rgba(14,16,16,.83));box-shadow:0 24px 80px #0009,inset 0 1px rgba(255,255,255,.08);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px)}
+.eyebrow{font-size:10px;letter-spacing:2.8px;color:#a4aaa8;text-transform:uppercase;margin:0 0 10px}.heading{font-size:27px;letter-spacing:-1px;line-height:1.15;margin:0}.intro{font-size:13px;line-height:1.7;color:#a3aaa7;margin:10px 0 24px}
+label{display:block;color:#c8cecb;font-size:11px;letter-spacing:.7px;margin:17px 0 8px}input{width:100%;height:49px;padding:0 14px;border-radius:12px;border:1px solid #454b49;background:rgba(5,7,7,.65);color:#f5f7f6;font:inherit;font-size:14px;outline:none;transition:border .2s,box-shadow .2s}input:focus{border-color:#aeb6b2;box-shadow:0 0 0 3px #b9c1bd18}input::placeholder{color:#626966}
+button{width:100%;height:49px;border:1px solid #d7ddda;border-radius:12px;background:linear-gradient(135deg,#d8ddda,#aeb5b1);color:#101312;font:inherit;font-size:13px;font-weight:750;letter-spacing:.3px;margin-top:14px;cursor:pointer;transition:transform .18s,filter .18s;box-shadow:0 7px 24px #0005}button:active{transform:scale(.985)}button:disabled{opacity:.55;cursor:wait}.subbtn{background:rgba(255,255,255,.055);border:1px solid #525957;color:#dce1de;box-shadow:none}
+.status{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:13px;background:rgba(0,0,0,.25);padding:13px 14px;margin:20px 0 14px;font-size:12px;color:#c3cac6;line-height:1.5}.dot{width:8px;height:8px;border-radius:50%;background:#8b9290;box-shadow:0 0 12px currentColor;flex:none}.dot.good{background:#9cc6a9;color:#9cc6a9}.dot.bad{background:#d88e8e;color:#d88e8e}
+#qrwrap{display:none;text-align:center;margin:18px 0;padding:18px;border-radius:16px;background:#f5f5f2}#qr{display:block;width:min(100%,260px);margin:auto}#qrhint{color:#343937;font-size:11px;margin:12px 0 0}
+#paircode{margin-top:12px;padding:14px;border:1px solid var(--line);border-radius:12px;text-align:center;color:#f1f3f2;font-size:22px;font-weight:800;letter-spacing:4px;display:none}
+.hidden{display:none!important}.foot{color:#737a77;text-align:center;font-size:10px;line-height:1.6;margin:17px 8px 0}.divider{height:1px;background:var(--line);margin:21px 0}.section-title{font-size:12px;font-weight:700;color:#e4e8e6}.hint{font-size:11px;color:#858d89;line-height:1.6;margin:8px 0 0}
+@media(max-width:420px){body{padding:18px 13px}.panel{padding:22px 19px;border-radius:21px}.heading{font-size:24px}}
+</style></head>
+<body><main class="shell">
+<header class="brand"><div class="mark">GM</div><div><div class="brandname">GMST</div><div class="brandtag">AI ASSISTANT</div></div></header>
+<section class="panel">
+<p class="eyebrow">SECURE DEVICE LINK</p><h1 class="heading">Connect your<br>WhatsApp account.</h1>
+<p class="intro">Pair your WhatsApp with GMST securely. Choose QR scanning or a phone-number pairing code.</p>
+<div id="auth">
+<label for="token">PRIVATE CONTROL TOKEN</label><input id="token" type="password" autocomplete="off" placeholder="Enter your control token">
+<button id="unlock" type="button">Unlock pairing controls</button>
+</div>
+<section id="controls" class="hidden">
+<div class="status"><span id="dot" class="dot"></span><span id="status">Waiting for connection status…</span></div>
+<div id="qrwrap"><img id="qr" alt="WhatsApp pairing QR code"><p id="qrhint">Open WhatsApp → Linked devices → Link a device</p></div>
+<button id="refresh" class="subbtn" type="button">Refresh connection status</button>
+<div class="divider"></div>
+<div class="section-title">PAIR WITH PHONE NUMBER</div>
+<p class="hint">Enter the WhatsApp number including country code, without spaces.</p>
+<label for="phone">PHONE NUMBER</label><input id="phone" inputmode="numeric" autocomplete="tel" placeholder="234XXXXXXXXXX">
+<button id="pair" type="button">Generate pairing code</button><div id="paircode"></div>
+</section>
+</section>
+<p class="foot">GMST • PRIVATE CONNECTION PORTAL<br>Keep your control token confidential.</p>
+</main>
+<script>
+(function(){
+const el=function(id){return document.getElementById(id)};
+const auth=el('auth'),controls=el('controls'),tokenInput=el('token'),status=el('status'),dot=el('dot'),qrwrap=el('qrwrap'),qr=el('qr'),paircode=el('paircode');
+let token=sessionStorage.getItem('gmst_control_token')||'',poller=null;
+tokenInput.value=token;
+function setStatus(message,type){status.textContent=message;dot.className='dot'+(type?' '+type:'')}
+async function api(path,method,body){
+ const response=await fetch(path,{method:method||'GET',headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,cache:'no-store'});
+ const data=await response.json().catch(function(){return {error:'Server returned an unreadable response ('+response.status+').'}});
+ if(!response.ok)throw new Error(data.error||'Request failed ('+response.status+').');
+ return data;
+}
+async function refresh(){
+ try{
+  const data=await api('/api/status');
+  const state=data.state||'unknown';
+  setStatus('WhatsApp status: '+state,state==='connected'?'good':state==='error'?'bad':'');
+  if(data.qr){qr.src=data.qr;qrwrap.style.display='block'}else{qr.removeAttribute('src');qrwrap.style.display='none'}
+  if(data.pairingCode){paircode.textContent=data.pairingCode;paircode.style.display='block'}
+ }catch(error){setStatus(error.message,'bad')}
+}
+async function unlock(){
+ const value=tokenInput.value.trim();
+ if(!value){setStatus('Enter the private control token first.','bad');tokenInput.focus();return}
+ token=value;sessionStorage.setItem('gmst_control_token',token);
+ const button=el('unlock');button.disabled=true;button.textContent='Connecting…';
+ controls.classList.remove('hidden');
+ setStatus('Starting WhatsApp connection…','');
+ try{await api('/api/whatsapp/connect','POST');await refresh()}
+ catch(error){setStatus(error.message,'bad')}
+ finally{button.disabled=false;button.textContent='Unlock pairing controls'}
+ if(poller)clearInterval(poller);poller=setInterval(refresh,4000);
+}
+el('unlock').addEventListener('click',unlock);
+tokenInput.addEventListener('keydown',function(event){if(event.key==='Enter')unlock()});
+el('refresh').addEventListener('click',async function(){el('refresh').disabled=true;setStatus('Refreshing status…','');await refresh();el('refresh').disabled=false});
+el('pair').addEventListener('click',async function(){
+ const number=el('phone').value.trim(),button=el('pair');
+ if(!number){paircode.textContent='Enter your phone number first.';paircode.style.display='block';return}
+ button.disabled=true;button.textContent='Generating…';paircode.style.display='none';
+ try{const result=await api('/api/whatsapp/pair-code','POST',{phoneNumber:number});paircode.textContent=result.code||'No pairing code was returned.';paircode.style.display='block'}
+ catch(error){paircode.textContent=error.message;paircode.style.display='block'}
+ finally{button.disabled=false;button.textContent='Generate pairing code'}
+});
+if(token){auth.classList.add('hidden');controls.classList.remove('hidden');refresh();poller=setInterval(refresh,4000)}
+})();
 </script></body></html>`;
 
 export function buildServer() {

@@ -136,6 +136,21 @@ export function buildServer() {
       FROM chats c LEFT JOIN contacts ct ON ct.whatsapp_jid=c.whatsapp_chat_jid
       ORDER BY c.last_message_at DESC NULLS LAST LIMIT 100
     `);
+    if (whatsapp.status().state === 'connected' && whatsapp.sock) {
+      const missingPictures = result.rows.filter(row => !row.profilePictureUrl).slice(0, 30);
+      await Promise.all(missingPictures.map(async row => {
+        try {
+          const picture = await whatsapp.sock.profilePictureUrl(row.jid, 'image');
+          if (picture) {
+            row.profilePictureUrl = picture;
+            await db.query('UPDATE chats SET profile_picture_url=$2,updated_at=now() WHERE id=$1', [row.id, picture]);
+            if (row.type === 'private') {
+              await db.query('UPDATE contacts SET profile_picture_url=$2,updated_at=now() WHERE whatsapp_jid=$1', [row.jid, picture]);
+            }
+          }
+        } catch {}
+      }));
+    }
     return { items: result.rows };
   });
   app.get('/api/dashboard/groups', async () => {

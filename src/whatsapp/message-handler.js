@@ -890,7 +890,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
         ].join(' '),
         maxToolRounds: 5,
         maxToolCalls: 8,
-        executeTool: (toolName, args) => {
+        executeTool: async (toolName, args) => {
           const createIntent = /\b(create|make|start|open)\b.{0,35}\b(new\s+)?(whatsapp\s+)?group\b/i.test(prompt);
           const addIntent = /\b(add(?:ing)?|invite(?:d|s|ing)?|include(?:d|s|ing)?)\b.{0,60}\b(member|person|participant|user|them|him|her|another|other)\b/i.test(prompt) ||
             /\b(add(?:ing)?|invite(?:d|s|ing)?|include(?:d|s|ing)?)\b.{0,60}\b@/i.test(prompt);

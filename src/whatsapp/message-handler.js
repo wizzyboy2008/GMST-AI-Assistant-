@@ -1,6 +1,6 @@
 import { getDatabasePool } from '../config/database.js';
 import { downloadMediaMessage } from '@whiskeysockets/baileys';
-import { generateAIReply } from '../ai/client.js';
+import { generateAIReply, generateAIWithTools } from '../ai/client.js';
 import { createQuiz, cancelActiveQuiz } from './quiz.js';
 
 const activeTasks = new Map();
@@ -575,8 +575,25 @@ export async function handleIncomingMessage(sock, accountId, msg) {
   const stopAIComposing = await startComposing(sock, jid);
   try {
     const history = await loadAIHistory(stored.chatId);
-    const reply = await generateAIReply(prompt, history, { signal: controller.signal });
+    const { groupAdminTools, executeGroupAdminTool } = await import('./admin-commands.js');
+    const aiMessage = await generateAIWithTools(prompt, history, groupAdminTools, { signal: controller.signal });
     if (controller.signal.aborted) return;
+    let reply = String(aiMessage.content || '').trim();
+    if (Array.isArray(aiMessage.tool_calls) && aiMessage.tool_calls.length) {
+      const outcomes = [];
+      for (const call of aiMessage.tool_calls) {
+        let args = {};
+        try { args = JSON.parse(call.function?.arguments || '{}'); }
+        catch { throw new Error('AI returned invalid arguments for a group administration tool.'); }
+        try {
+          outcomes.push(await executeGroupAdminTool(sock, stored, call.function?.name, args));
+        } catch (toolError) {
+          outcomes.push('Could not complete that action: ' + toolError.message);
+        }
+      }
+      reply = outcomes.join('\\n');
+    }
+    if (!reply) reply = 'I could not determine a response. Please rephrase your request.';
     // Send the answer before waiting for the conversation-history write.
     await sendAndStore(sock, accountId, jid, { text: reply }, { quoted: msg });
     persistAI(stored.chatId, prompt, reply).catch(error =>

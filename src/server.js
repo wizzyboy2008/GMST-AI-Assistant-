@@ -48,7 +48,7 @@ button{width:100%;height:49px;border:1px solid #d7ddda;border-radius:12px;backgr
 (function(){
 const el=function(id){return document.getElementById(id)};
 const auth=el('auth'),controls=el('controls'),tokenInput=el('token'),status=el('status'),dot=el('dot'),qrwrap=el('qrwrap'),qr=el('qr'),paircode=el('paircode');
-let token=sessionStorage.getItem('gmst_pairing_password')||'',poller=null;
+let token=localStorage.getItem('gmst_pairing_password')||'',poller=null;
 tokenInput.value=token;
 function setStatus(message,type){status.textContent=message;dot.className='dot'+(type?' '+type:'')}
 async function api(path,method,body){
@@ -69,7 +69,7 @@ async function refresh(){
 async function unlock(){
  const value=tokenInput.value.trim();
  if(!value){setStatus('Enter the private password first.','bad');tokenInput.focus();return}
- token=value;sessionStorage.setItem('gmst_pairing_password',token);
+ token=value;localStorage.setItem('gmst_pairing_password',token);
  const button=el('unlock');button.disabled=true;button.textContent='Connecting…';
  controls.classList.remove('hidden');
  setStatus('Starting WhatsApp connection…','');

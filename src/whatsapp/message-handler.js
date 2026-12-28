@@ -71,10 +71,9 @@ async function saveIncoming(accountId, msg, text, sock = null) {
     if (sender && !msg.key.fromMe) {
       await client.query(
         `INSERT INTO contacts (whatsapp_jid, phone_number, display_name, push_name, last_synced_at, updated_at)
-         VALUES ($1,split_part($1,'@',1),$2,$2,now(),now())
+         VALUES ($1,split_part($1,'@',1),NULL,$2,now(),now())
          ON CONFLICT (whatsapp_jid) DO UPDATE SET
            push_name=COALESCE(EXCLUDED.push_name,contacts.push_name),
-           display_name=COALESCE(EXCLUDED.display_name,contacts.display_name),
            last_synced_at=now(), updated_at=now()`,
         [sender, pushName]
       );

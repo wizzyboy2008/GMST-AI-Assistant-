@@ -20,6 +20,7 @@ export const groupAdminTools = [
   { type: 'function', function: { name: 'get_group_info', description: 'Get actual WhatsApp group information, NOT GMST bot configuration settings. Use for requests like group info, group details, who is admin, how many members, group name/description, and to verify whether group messaging or group-info editing is currently locked. This reads fresh WhatsApp group metadata and does not change anything.', parameters: { type: 'object', properties: {}, additionalProperties: false } } },
   { type: 'function', function: { name: 'set_group_member_admin', description: 'Promote or demote a specific current WhatsApp group participant as an admin. Only use when the group admin explicitly requests promotion or demotion. The member_jid must be supplied from an explicit WhatsApp @mention context, never guessed from a display name.', parameters: { type: 'object', properties: { member_jid: { type: 'string', description: 'Exact participant JID resolved from the message @mention context.' }, action: { type: 'string', enum: ['promote', 'demote'] } }, required: ['member_jid','action'], additionalProperties: false } } },
   { type: 'function', function: { name: 'get_group_settings', description: 'Read the current welcome, goodbye, anti-spam, trusted-member, anti-link, allowed-domain and rules settings for this group.', parameters: { type: 'object', properties: {}, additionalProperties: false } } }
+  ,{ type: 'function', function: { name: 'create_whatsapp_group', description: 'Create a new WhatsApp group. Only use when the current group admin explicitly asks to create a new group. Require a group subject and explicit WhatsApp @mentions of at least one existing participant from this current group to add. Never guess recipients or reuse ordinary names without verified mention JIDs.', parameters: { type: 'object', properties: { subject: { type: 'string', description: 'Name/subject for the new WhatsApp group.' }, participant_jids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20, description: 'Exact participant JIDs resolved from explicit WhatsApp @mentions in the current message.' } }, required: ['subject','participant_jids'], additionalProperties: false } } }
 ];
 
 function normaliseDomain(value) {
@@ -139,6 +140,52 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
       : verified.restrict === false
         ? 'Confirmed by WhatsApp: all participants can edit group information.'
         : 'WhatsApp accepted the update, but the current group-info permission could not be independently verified.';
+  }
+
+  if (toolName === 'create_whatsapp_group') {
+    const subject = String(args.subject || '').trim();
+    if (!subject || subject.length > 100) throw new Error('New group name must be between 1 and 100 characters.');
+    if (!Array.isArray(args.participant_jids) || args.participant_jids.length < 1 || args.participant_jids.length > 20) {
+      throw new Error('Tag at least one and no more than 20 existing group members to add to the new group.');
+    }
+    const currentGroup = await sock.groupMetadata(stored.jid);
+    const requested = [...new Set(args.participant_jids.map(value => String(value || '').trim()).filter(Boolean))];
+    if (requested.length !== args.participant_jids.length) throw new Error('One or more tagged participants were invalid or duplicated.');
+    const participants = requested.map(jid => {
+      const match = (currentGroup.participants || []).find(p =>
+        sameWhatsAppUser([jid], [p.id, p.lid, p.phoneNumber])
+      );
+      if (!match) throw new Error('Every person added must be an explicitly tagged member of this current group. I could not verify: ' + jid);
+      const canonical = match.id || match.phoneNumber || match.lid;
+      if (!canonical || !canonical.includes('@')) throw new Error('WhatsApp did not provide a usable participant ID for one of the tagged members.');
+      return canonical;
+    });
+    const uniqueParticipants = [...new Set(participants)];
+    if (!uniqueParticipants.length) throw new Error('Tag at least one current group member to add.');
+    const created = await sock.groupCreate(subject, uniqueParticipants);
+    const newGroupJid = created?.id || created?.gid || created?.jid;
+    if (!newGroupJid || !String(newGroupJid).endsWith('@g.us')) {
+      throw new Error('WhatsApp did not return a valid new group ID. Check the Future account’s WhatsApp chats before retrying to avoid creating a duplicate.');
+    }
+    let verified = null;
+    try { verified = await sock.groupMetadata(newGroupJid); } catch (error) {
+      console.warn('New WhatsApp group metadata verification failed:', error.message);
+    }
+    await audit(stored, 'whatsapp_group_created', {
+      newGroupJid,
+      subject: verified?.subject || subject,
+      participantCount: uniqueParticipants.length,
+      verified: Boolean(verified)
+    });
+    return {
+      text: [
+        verified ? 'WhatsApp confirmed the new group was created.' : 'WhatsApp accepted the group-creation request.',
+        'Group name: ' + (verified?.subject || subject),
+        'Members added: ' + uniqueParticipants.length,
+        'Group ID: ' + newGroupJid,
+        verified ? 'Current member count: ' + (verified.participants || []).length : ''
+      ].filter(Boolean).join('\\n')
+    };
   }
 
   if (toolName === 'set_group_subject') {

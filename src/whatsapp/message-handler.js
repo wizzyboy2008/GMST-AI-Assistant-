@@ -271,28 +271,47 @@ export async function handleIncomingMessage(sock, accountId, msg) {
 
   // Mark every eligible incoming chat message as read before processing it.
   // A receipt failure must not prevent the bot from handling the message.
-  try {
-    await sock.readMessages([msg.key]);
-  } catch (error) {
+  const readReceiptPromise = sock.readMessages([msg.key]).catch(error => {
     console.warn('WhatsApp read receipt failed:', error.message);
-  }
+  });
 
-  // For private DMs, send the redirect without waiting for Neon writes.
-  // Read receipts are attempted first; message history is persisted in the background.
+  // Read receipt and Neon history persistence run independently of the AI response.
   if (!jid.endsWith('@g.us')) {
-    const stopComposing = await startComposing(sock, jid);
     persistMessageInBackground(accountId, msg, text, 'Incoming DM');
+
+    const stopComposing = await startComposing(sock, jid);
+    const dmSystemPrompt = [
+      "You are GMST AI's private-message routing assistant.",
+      "Your job in private WhatsApp chats is to understand the sender's message and write a natural, brief, context-aware redirect to the official GMST support team.",
+      `The official support WhatsApp number is ${dmRedirect}.`,
+      "Do not answer or attempt to resolve the user's substantive question. Do not claim that you have transferred, forwarded, or contacted a human.",
+      "Acknowledge what they asked or the kind of help they need, then clearly invite them to message the official support number above.",
+      "If they only greet you, greet them naturally and explain how to reach support. If they send an attachment or a message with no readable text, politely say support can help review it.",
+      "Keep the reply concise, warm, and specific to their message. Never invent support hours, prices, policies, or services."
+    ].join(' ');
     try {
-      const sent = await sock.sendMessage(jid, {
-        text: `Thanks for contacting GMST AI. For direct assistance, please message the GMST support number: ${dmRedirect}`
+      const requestText = text.trim() || '[The sender sent an attachment or a message with no readable text.]';
+      const reply = await generateAIReply(requestText, [], {
+        systemPrompt: dmSystemPrompt,
+        timeoutMs: 25000
       });
-      persistMessageInBackground(accountId, sent, extractText(sent?.message), 'DM redirect');
+      const sent = await sock.sendMessage(jid, { text: reply });
+      persistMessageInBackground(accountId, sent, extractText(sent?.message), 'AI DM redirect');
+    } catch (error) {
+      console.error('DM AI routing failed:', error.message);
+      const fallback = `Thanks for contacting GMST. For direct assistance with your request, please message our support team at ${dmRedirect}.`;
+      const sent = await sock.sendMessage(jid, { text: fallback }).catch(sendError => {
+        console.error('DM fallback delivery failed:', sendError.message);
+        return null;
+      });
+      persistMessageInBackground(accountId, sent, extractText(sent?.message), 'DM fallback');
     } finally {
       await stopComposing();
     }
     return;
   }
 
+  await readReceiptPromise;
   const stored = await saveIncoming(accountId, msg, text);
 
   if (await applyAntiLink(sock, msg, stored, text)) return;

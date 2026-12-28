@@ -7,6 +7,7 @@ Backend foundation for the GMST WhatsApp AI and group-management project.
 - **PostgreSQL:** Neon project `GMST`, database `neondb`, PostgreSQL 18.
 - **Redis:** Redis Cloud `gmst-ai-redis` (30 MB Free plan).
 - **Redis client:** Node.js `redis` package.
+- **PostgreSQL client:** `pg` (node-postgres).
 
 ## Local setup
 
@@ -16,10 +17,13 @@ Backend foundation for the GMST WhatsApp AI and group-management project.
 4. Fill in the Redis host, port, username and a newly rotated password.
 5. Keep `.env` private. It is ignored by Git.
 
-Run the Redis test:
+Run the infrastructure tests:
 
 ```bash
 npm run test:redis
+npm run test:neon
+# or run both
+npm run test:infrastructure
 ```
 
 ## Redis Free-plan note
@@ -28,7 +32,7 @@ The Redis Cloud 30 MB Free plan currently does not offer TLS. This repository th
 
 ## Neon
 
-Set `DATABASE_URL` using the connection string from Neon Console > Connect. Keep `sslmode=require` in the connection string. Never commit database credentials.
+Set `DATABASE_URL` using the connection string from Neon Console > Connect. Keep `sslmode=require` in the connection string. The backend uses a small PostgreSQL connection pool and validates the TLS certificate. Never commit database credentials.
 
 ## Security
 

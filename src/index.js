@@ -10,7 +10,7 @@ const host = process.env.HOST || '0.0.0.0';
 try {
   await app.listen({ port, host });
   console.log(`GMST bot API listening on ${host}:${port}`);
-  if (process.env.WHATSAPP_AUTO_CONNECT === 'true') {
+  if (process.env.WHATSAPP_AUTO_CONNECT !== 'false') {
     await whatsapp.start();
   }
 } catch (error) {

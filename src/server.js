@@ -151,6 +151,152 @@ export function buildServer() {
     `);
     return { items: result.rows };
   });
+
+  app.get('/api/dashboard/contacts', async (request) => {
+    const db = getDatabasePool();
+    const q = String(request.query?.q || '').trim();
+    const result = await db.query(
+      `SELECT id, whatsapp_jid AS jid, phone_number AS phone, display_name AS name,
+              push_name AS "pushName", is_business AS "isBusiness", last_synced_at AS "lastSyncedAt"
+       FROM contacts
+       WHERE $1 = '' OR COALESCE(display_name,'') ILIKE '%' || $1 || '%'
+          OR COALESCE(push_name,'') ILIKE '%' || $1 || '%'
+          OR COALESCE(phone_number,'') ILIKE '%' || $1 || '%'
+          OR whatsapp_jid ILIKE '%' || $1 || '%'
+       ORDER BY COALESCE(display_name,push_name,phone_number,whatsapp_jid) LIMIT 200`,
+      [q]
+    );
+    return { items: result.rows };
+  });
+  app.get('/api/dashboard/chats/:chatId/messages', async (request, reply) => {
+    const db = getDatabasePool();
+    const result = await db.query(
+      `SELECT id, whatsapp_message_id AS "messageId", sender_jid AS sender,
+              body, message_type AS type, from_me AS "fromMe", sent_at AS "sentAt"
+       FROM messages WHERE chat_id=$1 AND deleted_at IS NULL
+       ORDER BY sent_at DESC NULLS LAST LIMIT 100`,
+      [request.params.chatId]
+    );
+    return { items: result.rows.reverse() };
+  });
+  app.post('/api/dashboard/chats/:chatId/messages', async (request, reply) => {
+    const body = String(request.body?.text || '').trim();
+    if (!body || body.length > 4000) return reply.code(400).send({ error: 'Message must contain 1–4000 characters.' });
+    if (whatsapp.status().state !== 'connected' || !whatsapp.sock) {
+      return reply.code(409).send({ error: 'WhatsApp is not connected.' });
+    }
+    const db = getDatabasePool();
+    const chat = await db.query('SELECT id, whatsapp_chat_jid FROM chats WHERE id=$1', [request.params.chatId]);
+    if (!chat.rowCount) return reply.code(404).send({ error: 'Chat not found.' });
+    const sent = await whatsapp.sock.sendMessage(chat.rows[0].whatsapp_chat_jid, { text: body });
+    await db.query(
+      `INSERT INTO messages (whatsapp_message_id,chat_id,sender_jid,message_type,body,from_me,sent_at,raw_metadata)
+       VALUES ($1,$2,$3,'text',$4,true,now(),'{}'::jsonb)
+       ON CONFLICT (chat_id,whatsapp_message_id) DO NOTHING`,
+      [sent?.key?.id || null, chat.rows[0].id, whatsapp.sock.user?.id || null, body]
+    );
+    await db.query('UPDATE chats SET last_message_at=now(),updated_at=now() WHERE id=$1', [chat.rows[0].id]);
+    return { ok: true };
+  });
+  app.get('/api/dashboard/groups/:chatId', async (request, reply) => {
+    const db = getDatabasePool();
+    const group = await db.query(
+      `SELECT c.id,c.name,c.description,c.whatsapp_chat_jid AS jid,
+              COALESCE(gs.welcome_enabled,false) AS "welcomeEnabled",
+              COALESCE(gs.anti_link_enabled,false) AS "antiLinkEnabled",
+              COALESCE(gs.delete_links_immediately,true) AS "deleteLinksImmediately",
+              COALESCE(gs.warn_before_sanction,false) AS "warnBeforeSanction",
+              COALESCE(gs.welcome_message,'') AS "welcomeMessage",
+              COALESCE(gs.rules_message,'') AS "rulesMessage",
+              COALESCE(gs.allowed_domains,ARRAY[]::text[]) AS "allowedDomains",
+              COALESCE(gs.settings->>'goodbye_enabled','true') <> 'false' AS "goodbyeEnabled",
+              COALESCE(gs.settings->>'goodbye_message','') AS "goodbyeMessage"
+       FROM chats c LEFT JOIN group_settings gs ON gs.chat_id=c.id
+       WHERE c.id=$1 AND c.chat_type='group'`,
+      [request.params.chatId]
+    );
+    if (!group.rowCount) return reply.code(404).send({ error: 'Group not found.' });
+    const participants = await db.query(
+      `SELECT gp.id,gp.participant_jid AS jid,gp.role,gp.is_bot AS "isBot",
+              gp.joined_at AS "joinedAt",gp.removed_at AS "removedAt",
+              COALESCE(ct.display_name,ct.push_name,gp.participant_jid) AS name
+       FROM group_participants gp LEFT JOIN contacts ct ON ct.id=gp.contact_id
+       WHERE gp.chat_id=$1 ORDER BY gp.removed_at NULLS FIRST,name LIMIT 500`,
+      [request.params.chatId]
+    );
+    return { group: group.rows[0], participants: participants.rows };
+  });
+  app.patch('/api/dashboard/groups/:chatId/settings', async (request, reply) => {
+    const db = getDatabasePool();
+    const allowed = ['welcomeEnabled','antiLinkEnabled','deleteLinksImmediately','warnBeforeSanction','welcomeMessage','rulesMessage','goodbyeEnabled','goodbyeMessage','allowedDomains'];
+    const input = request.body || {};
+    if (!Object.keys(input).length || Object.keys(input).some(key => !allowed.includes(key))) {
+      return reply.code(400).send({ error: 'Unsupported or empty group settings update.' });
+    }
+    const exists = await db.query("SELECT id FROM chats WHERE id=$1 AND chat_type='group'", [request.params.chatId]);
+    if (!exists.rowCount) return reply.code(404).send({ error: 'Group not found.' });
+    const current = await db.query('SELECT chat_id,settings FROM group_settings WHERE chat_id=$1', [request.params.chatId]);
+    if (!current.rowCount) await db.query('INSERT INTO group_settings (chat_id) VALUES ($1) ON CONFLICT DO NOTHING', [request.params.chatId]);
+    const sets = [], values = [request.params.chatId];
+    const map = {
+      welcomeEnabled: ['welcome_enabled','boolean'],
+      antiLinkEnabled: ['anti_link_enabled','boolean'],
+      deleteLinksImmediately: ['delete_links_immediately','boolean'],
+      warnBeforeSanction: ['warn_before_sanction','boolean'],
+      welcomeMessage: ['welcome_message','text'],
+      rulesMessage: ['rules_message','text'],
+      allowedDomains: ['allowed_domains','array']
+    };
+    for (const [key,[column,type]] of Object.entries(map)) {
+      if (Object.hasOwn(input,key)) {
+        if (type === 'boolean' && typeof input[key] !== 'boolean') return reply.code(400).send({ error: key + ' must be true or false.' });
+        if (type === 'text' && typeof input[key] !== 'string') return reply.code(400).send({ error: key + ' must be text.' });
+        if (type === 'array' && (!Array.isArray(input[key]) || input[key].some(x => typeof x !== 'string'))) return reply.code(400).send({ error: 'allowedDomains must be a list of domains.' });
+        values.push(type === 'array' ? input[key].map(x => x.toLowerCase().trim()).filter(Boolean) : input[key]);
+        sets.push(column + '=
+    try { return await whatsapp.start(); } catch (error) { return reply.code(500).send({ error: error.message }); }
+  });
+  app.post('/api/whatsapp/pair-code', async (request, reply) => {
+    try { return { code: await whatsapp.requestPairingCode(request.body?.phoneNumber) }; }
+    catch (error) { return reply.code(400).send({ error: error.message }); }
+  });
+  app.post('/api/whatsapp/logout', async (_request, reply) => {
+    try { return await whatsapp.logout(); } catch (error) { return reply.code(500).send({ error: error.message }); }
+  });
+  return app;
+}
+ + values.length);
+      }
+    }
+    if (sets.length) await db.query('UPDATE group_settings SET ' + sets.join(',') + ',updated_at=now() WHERE chat_id=$1', values);
+    if (Object.hasOwn(input,'goodbyeEnabled') || Object.hasOwn(input,'goodbyeMessage')) {
+      const patch = {};
+      if (Object.hasOwn(input,'goodbyeEnabled')) {
+        if (typeof input.goodbyeEnabled !== 'boolean') return reply.code(400).send({ error: 'goodbyeEnabled must be true or false.' });
+        patch.goodbye_enabled = input.goodbyeEnabled;
+      }
+      if (Object.hasOwn(input,'goodbyeMessage')) {
+        if (typeof input.goodbyeMessage !== 'string') return reply.code(400).send({ error: 'goodbyeMessage must be text.' });
+        patch.goodbye_message = input.goodbyeMessage;
+      }
+      await db.query('UPDATE group_settings SET settings=COALESCE(settings,\'{}\'::jsonb) || $2::jsonb,updated_at=now() WHERE chat_id=$1', [request.params.chatId, JSON.stringify(patch)]);
+    }
+    return { ok: true };
+  });
+  app.get('/api/dashboard/moderation', async (request) => {
+    const db = getDatabasePool();
+    const chatId = String(request.query?.chatId || '');
+    const result = await db.query(
+      `SELECT v.id,v.offender_jid AS offender,v.violation_type AS type,
+              v.action_taken AS action,v.status,v.details,v.created_at AS "createdAt",
+              c.name AS "groupName"
+       FROM moderation_violations v JOIN chats c ON c.id=v.chat_id
+       WHERE ($1='' OR v.chat_id=$1) ORDER BY v.created_at DESC LIMIT 200`,
+      [chatId]
+    );
+    return { items: result.rows };
+  });
+
   app.post('/api/whatsapp/connect', async (_request, reply) => {
     try { return await whatsapp.start(); } catch (error) { return reply.code(500).send({ error: error.message }); }
   });

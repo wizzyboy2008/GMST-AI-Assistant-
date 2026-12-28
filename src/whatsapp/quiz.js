@@ -162,6 +162,7 @@ export async function createQuiz(sock, accountId, chatId, chatJid, prompt, optio
   const countMatch = prompt.match(/\b(\d{1,2})\s*(?:questions?|qns?)\b/i);
   const count = Math.min(20, Math.max(1, Number(countMatch?.[1] || 10)));
   const topic = prompt
+    .replace(/^\s*(?:please\s+)?quiz\s+me\s+(?:on|about)\s*/i, '')
     .replace(/^.*?\b(?:create|make|set\s*up|prepare)\s+(?:a\s+)?quiz\s*(?:on|about|for)?\s*/i, '')
     .replace(/\b\d{1,2}\s*(?:questions?|qns?)\b/i, '').trim() || prompt;
 

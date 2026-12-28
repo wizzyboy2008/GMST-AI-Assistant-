@@ -167,7 +167,7 @@ async function applyAntiLink(sock, msg, stored, text) {
   );
   return true;
 }
-export export async function welcomeParticipants(sock, groupJid, participants, accountId) {
+export async function welcomeParticipants(sock, groupJid, participants, accountId) {
   const metadata = await syncGroupMetadata(sock, groupJid);
   const settings = await db().query(
     'SELECT welcome_enabled,welcome_message,rules_message FROM group_settings WHERE chat_id=$1',

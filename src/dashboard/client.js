@@ -99,8 +99,9 @@ function clearReply(){selectedReply=null;const p=$('replyPreview');if(p){p.class
 function updateMentionSuggestions(){
  const input=$('sendText'), box=$('mentionSuggestions');
  if(!input||!box)return;
- const cursor=input.selectionStart, before=input.value.slice(0,cursor), match=before.match(/(?:^|\s)@([^\s@]*)$/);
- if(!match||!mentionParticipants.length){box.classList.remove('visible');box.innerHTML='';return;}
+ const cursor=input.selectionStart??input.value.length, before=input.value.slice(0,cursor), match=before.match(/@([^\\s@]*)$/);
+ const atIndex=match?before.length-match[0].length:-1;
+ if(!match||(atIndex>0&&!/[\\s([{"'.,!?;:]/.test(before[atIndex-1]))||!mentionParticipants.length){box.classList.remove('visible');box.innerHTML='';return;}
  const query=match[1].toLowerCase();
  const matches=mentionParticipants.filter(p=>(p.name||p.jid||'').toLowerCase().includes(query)||(p.jid||'').split('@')[0].includes(query));
  box.innerHTML=matches.map(p=>'<button type="button" class="mention-option" data-mention-jid="'+esc(p.jid)+'" data-mention-name="'+esc(p.name||p.jid)+'"><strong>'+esc(p.name||p.jid)+'</strong><small>'+esc((p.jid||'').split('@')[0])+'</small></button>').join('');
@@ -159,6 +160,7 @@ async function openChat(id){
    }).catch(err=>{$('sendStatus').textContent='Could not load group participants: '+err.message});
   }
   $('sendText').addEventListener('input',()=>{setComposerAction();updateMentionSuggestions()});
+  ['keyup','click','focus'].forEach(type=>$('sendText').addEventListener(type,updateMentionSuggestions));
   $('mentionSuggestions').addEventListener('click',e=>{
    const option=e.target.closest('[data-mention-jid]');if(!option)return;
    const jid=option.dataset.mentionJid, name=option.dataset.mentionName||jid, input=$('sendText');
@@ -176,21 +178,37 @@ async function openChat(id){
    const message=d.items.find(item=>String(item.id)===row.dataset.messageId);if(message&&e.target.closest('.bubble-reply-action'))setReply(message);
   });
   let swipeStart=null;
-  $('chatMessages').addEventListener('pointerdown',e=>{
-   const row=e.target.closest('.bubble-row');
-   if(!row||e.pointerType==='mouse'||e.target.closest('button,a,input,textarea,video,audio'))return;
-   swipeStart={id:row.dataset.messageId,x:e.clientX,y:e.clientY,pointerId:e.pointerId};
+  const resetSwipe=()=>{
+   if(swipeStart?.row){swipeStart.row.classList.remove('swiping');swipeStart.row.style.removeProperty('--swipe-offset')}
+   swipeStart=null;
+  };
+  $('chatMessages').addEventListener('touchstart',e=>{
+   const touch=e.touches[0],row=e.target.closest('.bubble-row');
+   if(!row||e.target.closest('button,a,input,textarea,video,audio'))return;
+   resetSwipe();
+   swipeStart={id:row.dataset.messageId,x:touch.clientX,y:touch.clientY,row};
   },{passive:true});
-  document.addEventListener('pointerup',e=>{
-   if(!swipeStart||e.pointerId!==swipeStart.pointerId)return;
-   const start=swipeStart;swipeStart=null;
-   const dx=e.clientX-start.x,dy=e.clientY-start.y;
-   if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)*1.15){
+  $('chatMessages').addEventListener('touchmove',e=>{
+   if(!swipeStart)return;
+   const touch=e.touches[0],dx=touch.clientX-swipeStart.x,dy=touch.clientY-swipeStart.y;
+   if(Math.abs(dy)>Math.abs(dx)*1.1){resetSwipe();return}
+   if(dx>0){
+    const offset=Math.min(dx,88);
+    swipeStart.row.classList.add('swiping');
+    swipeStart.row.style.setProperty('--swipe-offset',offset+'px');
+   }
+  },{passive:true});
+  document.addEventListener('touchend',e=>{
+   if(!swipeStart)return;
+   const touch=e.changedTouches[0],start=swipeStart,dx=touch.clientX-start.x,dy=touch.clientY-start.y;
+   const shouldReply=dx>=64&&Math.abs(dy)<70;
+   resetSwipe();
+   if(shouldReply){
     const message=d.items.find(item=>String(item.id)===start.id);
     if(message)setReply(message);
    }
   },{passive:true});
-  document.addEventListener('pointercancel',e=>{if(swipeStart&&e.pointerId===swipeStart.pointerId)swipeStart=null},{passive:true});
+  document.addEventListener('touchcancel',resetSwipe,{passive:true});
   $('chatMessages').addEventListener('contextmenu',e=>{
    const row=e.target.closest('.bubble-row');if(!row)return;
    const message=d.items.find(item=>String(item.id)===row.dataset.messageId);if(message){e.preventDefault();setReply(message);}

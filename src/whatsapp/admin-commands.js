@@ -17,7 +17,7 @@ export const groupAdminTools = [
   { type: 'function', function: { name: 'set_group_info_mode', description: 'Restrict group subject, description and settings edits to admins, or allow all participants to edit group info.', parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['admins_only', 'everyone'] } }, required: ['mode'], additionalProperties: false } } },
   { type: 'function', function: { name: 'set_group_subject', description: 'Change this WhatsApp group name/subject.', parameters: { type: 'object', properties: { subject: { type: 'string' } }, required: ['subject'], additionalProperties: false } } },
   { type: 'function', function: { name: 'set_group_description', description: 'Change this WhatsApp group description.', parameters: { type: 'object', properties: { description: { type: 'string' } }, required: ['description'], additionalProperties: false } } },
-  { type: 'function', function: { name: 'get_group_settings', description: 'Read the current welcome, goodbye, anti-link, allowed-domain and rules settings for this group.', parameters: { type: 'object', properties: {}, additionalProperties: false } } }
+  { type: 'function', function: { name: 'get_group_settings', description: 'Read the current welcome, goodbye, anti-spam, trusted-member, anti-link, allowed-domain and rules settings for this group.', parameters: { type: 'object', properties: {}, additionalProperties: false } } }
 ];
 
 function normaliseDomain(value) {
@@ -37,24 +37,43 @@ function normaliseDomain(value) {
   return raw;
 }
 
+function jidAliases(value) {
+  if (!value) return [];
+  const raw = String(value).trim().toLowerCase();
+  const aliases = new Set([raw]);
+  if (raw.includes('@')) {
+    const [local, server] = raw.split('@');
+    const cleanLocal = local.split(':')[0];
+    aliases.add(`${cleanLocal}@${server}`);
+    if (server === 's.whatsapp.net') aliases.add(cleanLocal.replace(/[^0-9]/g, ''));
+  } else if (/^\\+?[0-9]+$/.test(raw)) {
+    aliases.add(raw.replace(/[^0-9]/g, ''));
+  }
+  aliases.delete('');
+  return [...aliases];
+}
+
+function sameWhatsAppUser(leftValues, rightValues) {
+  const left = new Set(leftValues.flatMap(jidAliases));
+  return rightValues.flatMap(jidAliases).some(value => left.has(value));
+}
+
 async function isCurrentGroupAdmin(sock, groupJid, senderJid) {
   if (!senderJid) return false;
   const metadata = await sock.groupMetadata(groupJid);
   const participant = (metadata.participants || []).find(p =>
-    [p.id, p.lid, p.phoneNumber].filter(Boolean).includes(senderJid)
+    sameWhatsAppUser([senderJid], [p.id, p.lid, p.phoneNumber])
   );
   return Boolean(participant?.admin || participant?.superadmin);
 }
 
 async function requireBotAdmin(sock, groupJid) {
   const metadata = await sock.groupMetadata(groupJid);
-  const botJid = sock.user?.id;
-  const botLid = sock.user?.lid;
   const bot = (metadata.participants || []).find(p =>
-    [p.id, p.lid, p.phoneNumber].filter(Boolean).some(id => id === botJid || id === botLid)
+    sameWhatsAppUser([sock.user?.id, sock.user?.lid], [p.id, p.lid, p.phoneNumber])
   );
   if (!bot?.admin && !bot?.superadmin) {
-    throw new Error('GMST AI must be a group admin before it can change group administration settings.');
+    throw new Error('GMST AI is not listed as a group admin by WhatsApp. Please promote the bot account itself, then retry.');
   }
   return metadata;
 }
@@ -123,7 +142,7 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
 
   if (toolName === 'get_group_settings') {
     const result = await db().query(
-      'SELECT welcome_enabled,anti_link_enabled,allowed_domains,welcome_message,rules_message,settings FROM group_settings WHERE chat_id=$1',
+      'SELECT welcome_enabled,goodbye_enabled,anti_spam_enabled,anti_link_enabled,allowed_domains,welcome_message,rules_message,settings FROM group_settings WHERE chat_id=$1',
       [stored.chatId]
     );
     const s = result.rows[0] || {};
@@ -131,7 +150,7 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
     return [
       'Group settings:',
       'Welcome: ' + (s.welcome_enabled ? 'ON' : 'OFF'),
-      'Goodbye: ' + (extra.goodbye_enabled === false ? 'OFF' : 'ON'),
+      'Goodbye: ' + ((s.goodbye_enabled === false || extra.goodbye_enabled === false) ? 'OFF' : 'ON'),
       'Anti-spam: ' + (s.anti_spam_enabled ? 'ON' : 'OFF'),
       'Trusted members: ' + ((extra.trusted_member_jids || []).length),
       'Anti-link: ' + (s.anti_link_enabled ? 'ON' : 'OFF'),

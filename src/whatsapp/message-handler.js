@@ -36,8 +36,8 @@ async function saveIncoming(accountId, msg, text) {
     );
     if (sender && !msg.key.fromMe) {
       await client.query(
-        `INSERT INTO contacts (whatsapp_jid, display_name, push_name, last_synced_at, updated_at)
-         VALUES ($1,$2,$2,now(),now())
+        `INSERT INTO contacts (whatsapp_jid, phone_number, display_name, push_name, last_synced_at, updated_at)
+         VALUES ($1,split_part($1,'@',1),$2,$2,now(),now())
          ON CONFLICT (whatsapp_jid) DO UPDATE SET
            push_name=COALESCE(EXCLUDED.push_name,contacts.push_name),
            display_name=COALESCE(EXCLUDED.display_name,contacts.display_name),
@@ -63,6 +63,12 @@ async function saveIncoming(accountId, msg, text) {
   } finally {
     client.release();
   }
+}
+
+async function sendAndStore(sock, accountId, jid, content, options) {
+  const sent = await sock.sendMessage(jid, content, options);
+  if (sent?.message) await saveIncoming(accountId, sent, extractText(sent.message));
+  return sent;
 }
 
 export async function syncGroupMetadata(sock, groupJid) {
@@ -161,7 +167,7 @@ async function applyAntiLink(sock, msg, stored, text) {
   );
   return true;
 }
-export async function welcomeParticipants(sock, groupJid, participants) {
+export export async function welcomeParticipants(sock, groupJid, participants, accountId) {
   const metadata = await syncGroupMetadata(sock, groupJid);
   const settings = await db().query(
     'SELECT welcome_enabled,welcome_message,rules_message FROM group_settings WHERE chat_id=$1',
@@ -181,7 +187,7 @@ export async function welcomeParticipants(sock, groupJid, participants) {
 Group rules:
 ${config.rules_message}` : message;
     try {
-      await sock.sendMessage(groupJid, { text, mentions: [jid] });
+      await sendAndStore(sock, accountId, groupJid, { text, mentions: [jid] });
       await db().query(
         "INSERT INTO welcome_events (chat_id,participant_jid,status) VALUES ($1,$2,'sent')",
         [metadata.chatId, jid]
@@ -231,14 +237,15 @@ async function persistAI(chatId, userText, reply) {
 }
 
 export async function handleIncomingMessage(sock, accountId, msg) {
-  if (!msg.message || msg.key.fromMe || msg.key.remoteJid === 'status@broadcast') return;
+  if (!msg.message || msg.key.remoteJid === 'status@broadcast') return;
   const jid = msg.key.remoteJid;
   if (!jid || jid.endsWith('@newsletter')) return;
   const text = extractText(msg.message);
   const stored = await saveIncoming(accountId, msg, text);
+  if (msg.key.fromMe) return;
 
   if (!stored.isGroup) {
-    await sock.sendMessage(jid, {
+    await sendAndStore(sock, accountId, jid, {
       text: `Thanks for contacting GMST AI. For direct assistance, please message the GMST support number: ${dmRedirect}`
     });
     return;
@@ -248,12 +255,12 @@ export async function handleIncomingMessage(sock, accountId, msg) {
   if (!text.trim().toLowerCase().startsWith(aiPrefix.toLowerCase())) return;
   const prompt = text.trim().slice(aiPrefix.length).trim();
   if (!prompt) {
-    await sock.sendMessage(jid, { text: `Please add your question after ${aiPrefix}.` }, { quoted: msg });
+    await sendAndStore(sock, accountId, jid, { text: `Please add your question after ${aiPrefix}.` }, { quoted: msg });
     return;
   }
   if (prompt.startsWith('/')) {
     const admin = await isGroupAdmin(sock, jid, stored.sender);
-    await sock.sendMessage(jid, {
+    await sendAndStore(sock, accountId, jid, {
       text: admin
         ? 'Admin command received. The group administration command handlers are being added next.'
         : 'Only current WhatsApp group admins can use admin commands.'
@@ -264,9 +271,9 @@ export async function handleIncomingMessage(sock, accountId, msg) {
     const history = await loadAIHistory(stored.chatId);
     const reply = await generateAIReply(prompt, history);
     await persistAI(stored.chatId, prompt, reply);
-    await sock.sendMessage(jid, { text: reply }, { quoted: msg });
+    await sendAndStore(sock, accountId, jid, { text: reply }, { quoted: msg });
   } catch (error) {
     console.error('AI reply failed:', error.message);
-    await sock.sendMessage(jid, { text: 'GMST AI is temporarily unavailable. Please try again shortly.' }, { quoted: msg });
+    await sendAndStore(sock, accountId, jid, { text: 'GMST AI is temporarily unavailable. Please try again shortly.' }, { quoted: msg });
   }
 }

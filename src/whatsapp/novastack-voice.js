@@ -50,7 +50,8 @@ export async function generateNovaStackVoice(text) {
       'Content-Type': 'application/json',
       'Accept': 'application/json'
     },
-    body: JSON.stringify({ text, voice }),
+    // NovaStack's endpoint validates the input field (not text).
+    body: JSON.stringify({ input: text, voice }),
     signal: AbortSignal.timeout(45000)
   });
 

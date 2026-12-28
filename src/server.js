@@ -228,61 +228,59 @@ export function buildServer() {
   });
   app.patch('/api/dashboard/groups/:chatId/settings', async (request, reply) => {
     const db = getDatabasePool();
-    const allowed = ['welcomeEnabled','antiLinkEnabled','deleteLinksImmediately','warnBeforeSanction','welcomeMessage','rulesMessage','goodbyeEnabled','goodbyeMessage','allowedDomains'];
     const input = request.body || {};
+    const allowed = ['welcomeEnabled','antiLinkEnabled','deleteLinksImmediately','warnBeforeSanction','welcomeMessage','rulesMessage','goodbyeEnabled','goodbyeMessage','allowedDomains'];
     if (!Object.keys(input).length || Object.keys(input).some(key => !allowed.includes(key))) {
       return reply.code(400).send({ error: 'Unsupported or empty group settings update.' });
     }
     const exists = await db.query("SELECT id FROM chats WHERE id=$1 AND chat_type='group'", [request.params.chatId]);
     if (!exists.rowCount) return reply.code(404).send({ error: 'Group not found.' });
-    const current = await db.query('SELECT chat_id,settings FROM group_settings WHERE chat_id=$1', [request.params.chatId]);
-    if (!current.rowCount) await db.query('INSERT INTO group_settings (chat_id) VALUES ($1) ON CONFLICT DO NOTHING', [request.params.chatId]);
-    const sets = [], values = [request.params.chatId];
-    const map = {
-      welcomeEnabled: ['welcome_enabled','boolean'],
-      antiLinkEnabled: ['anti_link_enabled','boolean'],
-      deleteLinksImmediately: ['delete_links_immediately','boolean'],
-      warnBeforeSanction: ['warn_before_sanction','boolean'],
-      welcomeMessage: ['welcome_message','text'],
-      rulesMessage: ['rules_message','text'],
-      allowedDomains: ['allowed_domains','array']
+    await db.query('INSERT INTO group_settings (chat_id) VALUES ($1) ON CONFLICT (chat_id) DO NOTHING', [request.params.chatId]);
+    const sets = [];
+    const values = [request.params.chatId];
+    const fields = {
+      welcomeEnabled: 'welcome_enabled',
+      antiLinkEnabled: 'anti_link_enabled',
+      deleteLinksImmediately: 'delete_links_immediately',
+      warnBeforeSanction: 'warn_before_sanction',
+      welcomeMessage: 'welcome_message',
+      rulesMessage: 'rules_message',
+      allowedDomains: 'allowed_domains'
     };
-    for (const [key,[column,type]] of Object.entries(map)) {
-      if (Object.hasOwn(input,key)) {
-        if (type === 'boolean' && typeof input[key] !== 'boolean') return reply.code(400).send({ error: key + ' must be true or false.' });
-        if (type === 'text' && typeof input[key] !== 'string') return reply.code(400).send({ error: key + ' must be text.' });
-        if (type === 'array' && (!Array.isArray(input[key]) || input[key].some(x => typeof x !== 'string'))) return reply.code(400).send({ error: 'allowedDomains must be a list of domains.' });
-        values.push(type === 'array' ? input[key].map(x => x.toLowerCase().trim()).filter(Boolean) : input[key]);
-        sets.push(column + '=
-    try { return await whatsapp.start(); } catch (error) { return reply.code(500).send({ error: error.message }); }
-  });
-  app.post('/api/whatsapp/pair-code', async (request, reply) => {
-    try { return { code: await whatsapp.requestPairingCode(request.body?.phoneNumber) }; }
-    catch (error) { return reply.code(400).send({ error: error.message }); }
-  });
-  app.post('/api/whatsapp/logout', async (_request, reply) => {
-    try { return await whatsapp.logout(); } catch (error) { return reply.code(500).send({ error: error.message }); }
-  });
-  return app;
-}
- + values.length);
+    for (const [key, column] of Object.entries(fields)) {
+      if (!Object.hasOwn(input, key)) continue;
+      const value = input[key];
+      if (['welcomeEnabled','antiLinkEnabled','deleteLinksImmediately','warnBeforeSanction'].includes(key) && typeof value !== 'boolean') {
+        return reply.code(400).send({ error: key + ' must be true or false.' });
       }
+      if (['welcomeMessage','rulesMessage'].includes(key) && typeof value !== 'string') {
+        return reply.code(400).send({ error: key + ' must be text.' });
+      }
+      if (key === 'allowedDomains' && (!Array.isArray(value) || value.some(item => typeof item !== 'string'))) {
+        return reply.code(400).send({ error: 'allowedDomains must be a list of domains.' });
+      }
+      values.push(key === 'allowedDomains' ? value.map(item => item.toLowerCase().trim()).filter(Boolean) : value);
+      sets.push(column + '=' + '$' + values.length);
     }
-    if (sets.length) await db.query('UPDATE group_settings SET ' + sets.join(',') + ',updated_at=now() WHERE chat_id=$1', values);
-    if (Object.hasOwn(input,'goodbyeEnabled') || Object.hasOwn(input,'goodbyeMessage')) {
-      const patch = {};
-      if (Object.hasOwn(input,'goodbyeEnabled')) {
-        if (typeof input.goodbyeEnabled !== 'boolean') return reply.code(400).send({ error: 'goodbyeEnabled must be true or false.' });
-        patch.goodbye_enabled = input.goodbyeEnabled;
-      }
-      if (Object.hasOwn(input,'goodbyeMessage')) {
-        if (typeof input.goodbyeMessage !== 'string') return reply.code(400).send({ error: 'goodbyeMessage must be text.' });
-        patch.goodbye_message = input.goodbyeMessage;
-      }
-      await db.query('UPDATE group_settings SET settings=COALESCE(settings,\'{}\'::jsonb) || $2::jsonb,updated_at=now() WHERE chat_id=$1', [request.params.chatId, JSON.stringify(patch)]);
+    if (sets.length) {
+      await db.query('UPDATE group_settings SET ' + sets.join(',') + ',updated_at=now() WHERE chat_id=$1', values);
+    }
+    const settingsPatch = {};
+    if (Object.hasOwn(input, 'goodbyeEnabled')) {
+      if (typeof input.goodbyeEnabled !== 'boolean') return reply.code(400).send({ error: 'goodbyeEnabled must be true or false.' });
+      settingsPatch.goodbye_enabled = input.goodbyeEnabled;
+    }
+    if (Object.hasOwn(input, 'goodbyeMessage')) {
+      if (typeof input.goodbyeMessage !== 'string') return reply.code(400).send({ error: 'goodbyeMessage must be text.' });
+      settingsPatch.goodbye_message = input.goodbyeMessage;
+    }
+    if (Object.keys(settingsPatch).length) {
+      await db.query("UPDATE group_settings SET settings=COALESCE(settings,'{}'::jsonb) || $2::jsonb,updated_at=now() WHERE chat_id=$1",
+        [request.params.chatId, JSON.stringify(settingsPatch)]);
     }
     return { ok: true };
   });
+
   app.get('/api/dashboard/moderation', async (request) => {
     const db = getDatabasePool();
     const chatId = String(request.query?.chatId || '');

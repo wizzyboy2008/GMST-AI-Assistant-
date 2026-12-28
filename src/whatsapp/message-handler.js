@@ -390,7 +390,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
     }, { quoted: msg });
     return;
   }
-  if (/\b(?:create|make|prepare|set\s*up)\s+(?:a\s+)?quiz\b|\bquiz\s+(?:on|about)\b/i.test(prompt)) {
+  if (/\b(?:create|make|prepare|set\s*up)\s+(?:a\s+)?quiz\b|\bquiz\s+(?:on|about)\b|\b(?:please\s+)?quiz\s+me\s+(?:on|about)\b/i.test(prompt)) {
     const controller = new AbortController();
     activeTasks.set(jid, controller);
     const stopQuizComposing = await startComposing(sock, jid);

@@ -448,7 +448,7 @@ export function buildServer() {
               COALESCE(NULLIF(ct.display_name,''),NULLIF(ct.push_name,'')) AS name,
               ct.phone_number AS phone
        FROM group_participants gp
-       LEFT JOIN contacts ct ON ct.id=gp.contact_id OR ct.whatsapp_jid=gp.participant_jid
+       LEFT JOIN contacts ct ON ct.id=gp.contact_id OR ct.whatsapp_jid=gp.participant_jid OR ct.whatsapp_lid=gp.participant_jid
        WHERE gp.chat_id=$1 AND gp.removed_at IS NULL
        ORDER BY name NULLS LAST, gp.participant_jid LIMIT 5000`,
       [request.params.chatId]

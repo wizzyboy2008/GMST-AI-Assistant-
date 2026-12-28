@@ -5,6 +5,9 @@ import { BufferJSON, initAuthCreds, proto } from '@whiskeysockets/baileys';
 
 const pool = () => getDatabasePool();
 let writeQueue = Promise.resolve();
+// Prevent late events from an old socket from recreating auth rows after logout.
+const authGenerations = new Map();
+const generationFor = (accountId) => authGenerations.get(accountId) || 0;
 
 function serialize(value) {
   return JSON.stringify(value, BufferJSON.replacer);
@@ -57,6 +60,7 @@ export async function resolveWhatsAppAccount() {
 
 export async function loadAuthState(accountId) {
   const db = pool();
+  const generation = generationFor(accountId);
   const result = await db.query(
     'SELECT encrypted_creds, encryption_iv, encryption_auth_tag FROM whatsapp_auth_credentials WHERE account_id = $1',
     [accountId]
@@ -85,6 +89,7 @@ export async function loadAuthState(accountId) {
         return values;
       },
       set: async (data) => serialWrite(async () => {
+        if (generation !== generationFor(accountId)) return;
         const client = await db.connect();
         try {
           await client.query('BEGIN');
@@ -124,6 +129,7 @@ export async function loadAuthState(accountId) {
   };
 
   const saveCreds = () => serialWrite(async () => {
+    if (generation !== generationFor(accountId)) return;
     const sealed = encrypt(state.creds);
     await db.query(
       `INSERT INTO whatsapp_auth_credentials
@@ -157,6 +163,8 @@ export async function markAccountStatus(accountId, status, jid = null) {
 
 export async function purgeAuthState(accountId) {
   return serialWrite(async () => {
+    // Invalidate every save callback created by the socket being logged out.
+    authGenerations.set(accountId, generationFor(accountId) + 1);
     const client = await pool().connect();
     try {
       await client.query('BEGIN');

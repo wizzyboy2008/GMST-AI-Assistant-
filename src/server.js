@@ -136,6 +136,13 @@ export function buildServer() {
     dashboardTickets.set(ticket, Date.now() + 120000);
     return { url: '/dashboard?ticket=' + ticket };
   });
+  app.post('/api/dashboard/logout', async (request, reply) => {
+    const cookies = Object.fromEntries(String(request.headers.cookie || '').split(';').map(part => { const i = part.indexOf('='); return i < 0 ? ['', ''] : [part.slice(0, i).trim(), part.slice(i + 1).trim()]; }).filter(([key]) => key));
+    const session = cookies.gmst_dashboard_session;
+    if (session) dashboardSessions.delete(session);
+    reply.header('Set-Cookie', 'gmst_dashboard_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure');
+    return { ok: true };
+  });
   app.get('/api/status', async () => whatsapp.status());
   app.get('/api/health/database', async () => checkDatabaseHealth());
   app.get('/api/dashboard/summary', async () => {

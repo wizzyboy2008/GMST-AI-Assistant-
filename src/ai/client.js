@@ -56,7 +56,7 @@ export async function transcribeAudio(buffer, filename = 'voice-note.ogg', mimeT
   }
 }
 
-export async function searchLiveWeb(query, maxResults = 5) {
+export async function searchLiveWeb(query, maxResults = 5, options = {}) {
   if (!process.env.XKIRO_API_KEY) throw new Error('XKIRO_API_KEY is not configured.');
   const base = (process.env.XKIRO_BASE_URL || 'https://api.xkiro.com/v1').replace(/\/$/, '');
   const response = await fetch(base + '/search', {
@@ -65,9 +65,11 @@ export async function searchLiveWeb(query, maxResults = 5) {
     body: JSON.stringify({
       model: 'xkiro/web-search',
       query: String(query || '').slice(0, 400),
-      max_results: Math.min(10, Math.max(1, Number(maxResults) || 5))
+      max_results: Math.min(20, Math.max(1, Number(maxResults) || 5)),
+      ...(options.recency ? { search_recency_filter: options.recency } : {}),
+      allow_wallet_charge: false
     }),
-    signal: AbortSignal.timeout(45000)
+    signal: AbortSignal.timeout(60000)
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error?.message || `Live web search failed (HTTP ${response.status}).`);
@@ -76,7 +78,7 @@ export async function searchLiveWeb(query, maxResults = 5) {
     url: item.url || '',
     snippet: item.snippet || '',
     source: item.source || '',
-    published_at: item.published_at || item.date || null
+    published_at: item.publishedDate || item.published_at || item.date || null
   }));
 }
 

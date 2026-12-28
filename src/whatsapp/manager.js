@@ -2,7 +2,7 @@ import 'dotenv/config';
 import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 import { resolveWhatsAppAccount, loadAuthState, markAccountStatus, purgeAuthState } from './auth-store.js';
-import { handleIncomingMessage, syncGroupMetadata, welcomeParticipants } from './message-handler.js';
+import { handleIncomingMessage, syncGroupMetadata, welcomeParticipants, goodbyeParticipants } from './message-handler.js';
 
 export class WhatsAppManager {
   constructor() {
@@ -86,6 +86,8 @@ export class WhatsAppManager {
           await syncGroupMetadata(sock, event.id);
           if (event.action === 'add') {
             await welcomeParticipants(sock, event.id, event.participants || [], this.account.id);
+          } else if (event.action === 'remove' || event.action === 'leave') {
+            await goodbyeParticipants(sock, event.id, event.participants || [], this.account.id);
           }
         } catch (error) { console.error('Group participant event failed:', error.message); }
       });

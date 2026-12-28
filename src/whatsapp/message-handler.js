@@ -364,7 +364,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
   if (!text.trim().toLowerCase().startsWith(commandPrefix.toLowerCase())) return;
   const prompt = text.trim().slice(commandPrefix.length).trim();
   const command = prompt.toLowerCase();
-  if (/^(?:stop|cancel|abort)(?:\\s|$)/i.test(command)) {
+  if (/^(?:stop|cancel|abort)(?:\s|$)/i.test(command)) {
     const controller = activeTasks.get(jid);
     if (controller) { controller.abort(new Error('Cancelled by a chat command.')); activeTasks.delete(jid); }
     const quizCancelled = await cancelActiveQuiz(sock, stored.chatId, jid).catch(error => {
@@ -397,8 +397,10 @@ export async function handleIncomingMessage(sock, accountId, msg) {
     try {
       await createQuiz(sock, accountId, stored.chatId, jid, prompt, { signal: controller.signal });
     } catch (error) {
-      console.error('Quiz creation failed:', error.message);
-      await sock.sendMessage(jid, { text: 'I could not finish creating that quiz. Please try again with a clear topic, for example: > create a quiz on chemistry atoms.' }, { quoted: msg });
+      if (!controller.signal.aborted && error.name !== 'AbortError' && error.name !== 'APIUserAbortError') {
+        console.error('Quiz creation failed:', error.message);
+        await sock.sendMessage(jid, { text: 'I could not finish creating that quiz. Please try again with a clear topic, for example: > create a quiz on chemistry atoms.' }, { quoted: msg });
+      }
     } finally {
       if (activeTasks.get(jid) === controller) activeTasks.delete(jid);
       await stopQuizComposing();

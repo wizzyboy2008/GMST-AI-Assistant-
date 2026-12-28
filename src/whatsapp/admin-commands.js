@@ -184,13 +184,32 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
         sameWhatsAppUser([jid], [p.id, p.lid, p.phoneNumber])
       );
       if (!match) throw new Error('Every person added must be an explicitly tagged member of this current group. I could not verify: ' + jid);
-      const canonical = match.id || match.phoneNumber || match.lid;
-      if (!canonical || !canonical.includes('@')) throw new Error('WhatsApp did not provide a usable participant ID for one of the tagged members.');
+      // Baileys may expose the same person as an @lid and a phone JID.
+      // Prefer the verified phone JID for groupCreate; never derive a phone from an LID.
+      const candidates = [match.phoneNumber, match.id, match.lid].filter(Boolean).map(value => String(value).trim());
+      const canonical = candidates.find(value => value.endsWith('@s.whatsapp.net'))
+        || candidates.find(value => value.endsWith('@lid'))
+        || candidates.find(value => value.includes('@'));
+      if (!canonical) throw new Error('WhatsApp did not provide a usable participant ID for one of the tagged members.');
       return canonical;
     });
     const uniqueParticipants = [...new Set(participants)];
     if (!uniqueParticipants.length) throw new Error('Tag at least one current group member to add.');
-    const created = await sock.groupCreate(subject, uniqueParticipants);
+    let created;
+    try {
+      created = await sock.groupCreate(subject, uniqueParticipants);
+    } catch (error) {
+      const detail = {
+        operation: 'groupCreate',
+        errorName: error?.name || 'Error',
+        errorMessage: String(error?.message || 'Unknown WhatsApp error').slice(0, 300),
+        errorCode: error?.code || error?.output?.statusCode || null,
+        participantCount: uniqueParticipants.length,
+        participantAddressing: uniqueParticipants.map(jid => jid.endsWith('@s.whatsapp.net') ? 'phone_jid' : jid.endsWith('@lid') ? 'lid' : 'other')
+      };
+      console.error('WhatsApp group creation failed:', JSON.stringify(detail));
+      throw new Error('WhatsApp could not create the group (' + detail.errorName + ': ' + detail.errorMessage + '). The request used ' + detail.participantAddressing.join(', ') + ' participant identifiers. Please check the WhatsApp connection and try again; if it repeats, share the approximate time so the server log can be matched.');
+    }
     const newGroupJid = created?.id || created?.gid || created?.jid;
     if (!newGroupJid || !String(newGroupJid).endsWith('@g.us')) {
       throw new Error('WhatsApp did not return a valid new group ID. Check the Future account’s WhatsApp chats before retrying to avoid creating a duplicate.');

@@ -175,7 +175,10 @@ export async function welcomeParticipants(sock, groupJid, participants) {
     const template = config.welcome_message ||
       'Welcome to GMST! 🎓 We are glad to have you here. Please read the group rules and stay active.';
     const message = template.replaceAll('{mention}', mention).replaceAll('{group}', metadata.subject || 'GMST');
-    const text = config.rules_message ? `${message}\n\nGroup rules:\n${config.rules_message}` : message;
+    const text = config.rules_message ? `${message}
+
+Group rules:
+${config.rules_message}` : message;
     try {
       await sock.sendMessage(groupJid, { text, mentions: [jid] });
       await db().query(
@@ -240,7 +243,8 @@ export async function handleIncomingMessage(sock, accountId, msg) {
     return;
   }
 
-  if (await applyAntiLink(sock, msg, stored, text)) return;\n  if (!text.trim().toLowerCase().startsWith(aiPrefix.toLowerCase())) return;
+  if (await applyAntiLink(sock, msg, stored, text)) return;
+  if (!text.trim().toLowerCase().startsWith(aiPrefix.toLowerCase())) return;
   const prompt = text.trim().slice(aiPrefix.length).trim();
   if (!prompt) {
     await sock.sendMessage(jid, { text: `Please add your question after ${aiPrefix}.` }, { quoted: msg });

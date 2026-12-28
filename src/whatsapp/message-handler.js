@@ -309,7 +309,7 @@ async function isGroupAdmin(sock, groupJid, senderJid) {
   if (!senderJid) return false;
   try {
     const metadata = await sock.groupMetadata(groupJid);
-    const participant = metadata.participants.find(p => p.id === senderJid || p.lid === senderJid);
+    const participant = metadata.participants.find(p => [p.id,p.lid,p.phoneNumber].filter(Boolean).includes(senderJid));
     return Boolean(participant?.admin || participant?.superadmin);
   } catch { return false; }
 }
@@ -319,6 +319,14 @@ function extractLinks(text) {
       try { return new URL(raw.startsWith('www.') ? `https://${raw}` : raw).hostname.toLowerCase().replace(/^www\./, ''); }
       catch { return null; }
     }).filter(Boolean);
+}
+async function isTrustedGroupMember(chatId, senderJid) {
+  if (!senderJid) return false;
+  const result = await db().query(
+    "SELECT COALESCE(settings->'trusted_member_jids','[]'::jsonb) AS members FROM group_settings WHERE chat_id=$1",
+    [chatId]
+  );
+  return (result.rows[0]?.members || []).includes(senderJid);
 }
 async function applyAntiLink(sock, msg, stored, text) {
   if (!text || !stored.sender) return false;
@@ -333,7 +341,8 @@ async function applyAntiLink(sock, msg, stored, text) {
   if (links.every(host => [...allowed].some(domain => host === domain || host.endsWith(`.${domain}`)))) return false;
 
   const admin = await isGroupAdmin(sock, stored.jid, stored.sender);
-  if (admin) return false;
+  const trusted = await isTrustedGroupMember(stored.chatId, stored.sender);
+  if (admin || trusted) return false;
   let action = 'delete_failed';
   try {
     await sock.sendMessage(stored.jid, { delete: msg.key });
@@ -358,6 +367,45 @@ async function applyAntiLink(sock, msg, stored, text) {
       (chat_id,offender_jid,violation_type,action_taken,status,details)
      VALUES ($1,$2,'link', $3,'recorded',$4::jsonb)`,
     [stored.chatId, stored.sender, action, JSON.stringify({ hosts: links })]
+  );
+  return true;
+}
+async function applyAntiSpam(sock, msg, stored, text) {
+  if (!text?.trim() || !stored.sender || !stored.isGroup) return false;
+  const config = await db().query(
+    'SELECT anti_spam_enabled FROM group_settings WHERE chat_id=$1',
+    [stored.chatId]
+  );
+  if (!config.rowCount || !config.rows[0].anti_spam_enabled) return false;
+  if (await isGroupAdmin(sock, stored.jid, stored.sender)) return false;
+  if (await isTrustedGroupMember(stored.chatId, stored.sender)) return false;
+
+  const stats = await db().query(
+    `SELECT
+       COUNT(*) FILTER (WHERE lower(trim(COALESCE(body,'')))=lower(trim($3)) AND sent_at >= now()-interval '60 seconds')::int AS repeats,
+       COUNT(*) FILTER (WHERE sent_at >= now()-interval '20 seconds')::int AS burst
+     FROM messages WHERE chat_id=$1 AND sender_jid=$2 AND from_me=false`,
+    [stored.chatId,stored.sender,text]
+  );
+  const repeats = Number(stats.rows[0]?.repeats || 0);
+  const burst = Number(stats.rows[0]?.burst || 0);
+  let violation = null;
+  if (repeats >= 3) violation = 'repeated_message';
+  else if (burst >= 9) violation = 'message_flood';
+  if (!violation) return false;
+
+  let action = 'delete_failed';
+  try {
+    await sock.sendMessage(stored.jid,{delete:msg.key});
+    action = 'deleted';
+  } catch (error) {
+    console.error('Anti-spam message deletion failed:',error.message);
+  }
+  await db().query(
+    `INSERT INTO moderation_violations
+      (chat_id,offender_jid,violation_type,action_taken,status,details)
+     VALUES ($1,$2,$3,$4,'recorded',$5::jsonb)`,
+    [stored.chatId,stored.sender,violation,action,JSON.stringify({repeatCount:repeats,burstCount:burst,windowSeconds:violation==='repeated_message'?60:20})]
   );
   return true;
 }
@@ -525,6 +573,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
   const stored = await saveIncoming(accountId, msg, text, sock);
 
   if (await applyAntiLink(sock, msg, stored, text)) return;
+  if (await applyAntiSpam(sock, msg, stored, text)) return;
   const commandPrefix = `${aiPrefix} `;
   if (!text.trim().toLowerCase().startsWith(commandPrefix.toLowerCase())) return;
   const prompt = text.trim().slice(commandPrefix.length).trim();

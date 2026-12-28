@@ -2,7 +2,7 @@ import 'dotenv/config';
 import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 import { resolveWhatsAppAccount, loadAuthState, markAccountStatus, purgeAuthState } from './auth-store.js';
-import { handleIncomingMessage, syncGroupMetadata, welcomeParticipants, goodbyeParticipants } from './message-handler.js';
+import { handleIncomingMessage, syncGroupMetadata, syncWhatsAppContacts, syncLidMapping, welcomeParticipants, goodbyeParticipants } from './message-handler.js';
 import { handleQuizPollUpdates, resumeActiveQuizzes } from './quiz.js';
 
 export class WhatsAppManager {
@@ -81,6 +81,21 @@ export class WhatsAppManager {
           this.state = 'disconnected';
           await markAccountStatus(this.account.id, 'disconnected').catch(() => {});
           this.scheduleReconnect();
+        }
+      });
+      // Keep WhatsApp's contact directory and LID-to-phone aliases synchronized.
+      sock.ev.on('contacts.upsert', (contacts) => {
+        syncWhatsAppContacts(contacts || []).catch(error => console.error('WhatsApp contact upsert sync failed:', error.message));
+      });
+      sock.ev.on('contacts.update', (contacts) => {
+        syncWhatsAppContacts(contacts || []).catch(error => console.error('WhatsApp contact update sync failed:', error.message));
+      });
+      sock.ev.on('lid-mapping.update', (mapping) => {
+        syncLidMapping(mapping).catch(error => console.error('WhatsApp LID mapping sync failed:', error.message));
+      });
+      sock.ev.on('messaging-history.set', ({ contacts } = {}) => {
+        if (Array.isArray(contacts) && contacts.length) {
+          syncWhatsAppContacts(contacts).catch(error => console.error('WhatsApp history contact sync failed:', error.message));
         }
       });
       sock.ev.on('group-participants.update', async (event) => {

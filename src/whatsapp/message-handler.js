@@ -224,6 +224,26 @@ export async function syncLidMapping(mapping = {}) {
   if (contacts.length) await syncWhatsAppContacts(contacts);
 }
 
+// Refresh known groups after reconnect so current participant phone/LID aliases
+// are learned even when WhatsApp does not replay old contact history.
+export async function syncKnownGroupMetadata(sock) {
+  const result = await db().query(
+    "SELECT whatsapp_chat_jid FROM chats WHERE chat_type='group' ORDER BY updated_at DESC"
+  );
+  let synced=0,failed=0;
+  for (const row of result.rows) {
+    try {
+      await syncGroupMetadata(sock,row.whatsapp_chat_jid);
+      synced++;
+    } catch (error) {
+      failed++;
+      console.warn('Group contact refresh failed:', error.message);
+    }
+  }
+  console.log(`Initial WhatsApp group contact sync completed: ${synced} synced, ${failed} failed.`);
+  return {synced,failed};
+}
+
 export async function syncGroupMetadata(sock, groupJid) {
   const metadata = await sock.groupMetadata(groupJid);
   const client = await db().connect();

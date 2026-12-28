@@ -754,7 +754,7 @@ export async function handleIncomingMessage(sock, accountId, msg) {
           if (toolName === 'add_whatsapp_group_participants' && !addIntent) {
             throw new Error('Safety guard: adding members requires an explicit add/invite request.');
           }
-          if (aiMemoryTools.some(tool => tool.function.name === toolName) {
+          if (aiMemoryTools.some(tool => tool.function.name === toolName)) {
             return executeAIMemoryTool(stored, speaker, toolName, args);
           }
           return executeGroupAdminTool(sock, stored, toolName, args);

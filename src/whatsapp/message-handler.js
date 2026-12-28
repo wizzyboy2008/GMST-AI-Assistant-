@@ -707,7 +707,9 @@ export async function handleIncomingMessage(sock, accountId, msg) {
           );
           if (!participant) return null;
           return {
-            member_jid: participant.id || participant.lid || participant.phoneNumber,
+            // Prefer the phone JID when WhatsApp exposes both phone and LID identities.
+            member_jid: [participant.phoneNumber, participant.id, participant.lid].find(value => value && String(value).endsWith('@s.whatsapp.net'))
+              || participant.id || participant.phoneNumber || participant.lid,
             display_name: participant.notify || participant.name || participant.verifiedName || 'Name unavailable'
           };
         }).filter(Boolean);

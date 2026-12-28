@@ -56,8 +56,32 @@ export async function transcribeAudio(buffer, filename = 'voice-note.ogg', mimeT
   }
 }
 
+export async function searchLiveWeb(query, maxResults = 5) {
+  if (!process.env.XKIRO_API_KEY) throw new Error('XKIRO_API_KEY is not configured.');
+  const base = (process.env.XKIRO_BASE_URL || 'https://api.xkiro.com/v1').replace(/\\/$/, '');
+  const response = await fetch(base + '/search', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${process.env.XKIRO_API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'xkiro/web-search',
+      query: String(query || '').slice(0, 400),
+      max_results: Math.min(10, Math.max(1, Number(maxResults) || 5))
+    }),
+    signal: AbortSignal.timeout(45000)
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error?.message || `Live web search failed (HTTP ${response.status}).`);
+  return (data.results || []).map(item => ({
+    title: item.title || '',
+    url: item.url || '',
+    snippet: item.snippet || '',
+    source: item.source || '',
+    published_at: item.published_at || item.date || null
+  }));
+}
+
 export async function generateAIReply(text, history = [], options = {}) {
-  const model = process.env.XKIRO_MODEL || 'cohere/command-a';
+  const model = options.model || process.env.XKIRO_MODEL || 'cohere/command-a';
   const systemPrompt = options.systemPrompt || process.env.AI_SYSTEM_PROMPT ||
     "You are GMST's helpful WhatsApp educational assistant. Be accurate, respectful, concise, and ask clarifying questions when needed.";
   const response = await getClient().chat.completions.create({
@@ -65,7 +89,9 @@ export async function generateAIReply(text, history = [], options = {}) {
     messages: [
       { role: 'system', content: systemPrompt },
       ...history.slice(-12),
-      { role: 'user', content: text }
+      { role: 'user', content: Array.isArray(options.images) && options.images.length
+        ? [...options.images, { type: 'text', text }]
+        : text }
     ],
     temperature: 0.4,
     max_tokens: options.maxTokens || 350

@@ -38,3 +38,6 @@ document.addEventListener('DOMContentLoaded',function(){
 })();
 </script>
 <script src="/dashboard.js" defer onerror="window.__gmstDashboardScriptLoadFailed=true"></script></body></html>`;
+/* WhatsApp-style right-swipe reply feedback */
+.bubble-row.swiping .bubble{transform:translateX(var(--swipe-offset,0px));transition:none}
+.bubble-row .bubble{transition:transform 140ms ease}

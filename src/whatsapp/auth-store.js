@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 import { getDatabasePool } from '../config/database.js';
-import { initAuthCreds, proto } from '@whiskeysockets/baileys';
+import { BufferJSON, initAuthCreds, proto } from '@whiskeysockets/baileys';
 
 const pool = () => getDatabasePool();
 let writeQueue = Promise.resolve();

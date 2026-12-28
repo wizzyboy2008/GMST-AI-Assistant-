@@ -55,6 +55,11 @@ function jidAliases(value) {
   return [...aliases];
 }
 
+function idsMatchForGroupInfo(participant, jid) {
+  if (!jid) return false;
+  return sameWhatsAppUser([jid], [participant?.id, participant?.lid, participant?.phoneNumber]);
+}
+
 function sameWhatsAppUser(leftValues, rightValues) {
   const left = new Set(leftValues.flatMap(jidAliases));
   return rightValues.flatMap(jidAliases).some(value => left.has(value));
@@ -166,16 +171,56 @@ export async function executeGroupAdminTool(sock, stored, toolName, args = {}) {
     const editing = typeof metadata.restrict === 'boolean'
       ? (metadata.restrict ? 'Admins only' : 'All participants')
       : 'Unknown';
-    const adminNames = admins.map(p => p.notify || p.name || p.verifiedName || p.phoneNumber || p.id).filter(Boolean);
-    return [
-      'WhatsApp group information:',
-      'Name: ' + subject,
-      'Description: ' + description,
-      'Members: ' + participants.length,
-      'Group admins (' + admins.length + '): ' + (adminNames.join(', ') || 'Not available'),
-      'Who can send messages: ' + messaging,
-      'Who can edit group info: ' + editing
-    ].join('\n');
+
+    const describeParticipant = async (participant) => {
+      const ids = [participant?.id, participant?.lid, participant?.phoneNumber].filter(Boolean);
+      const digits = ids.map(value => String(value).split('@')[0].split(':')[0].replace(/[^0-9]/g, '')).filter(Boolean);
+      const saved = await db().query(
+        \`SELECT display_name,push_name FROM contacts
+         WHERE whatsapp_jid = ANY($1::text[])
+            OR whatsapp_lid = ANY($1::text[])
+            OR phone_number = ANY($2::text[])
+         ORDER BY CASE WHEN display_name IS NOT NULL AND display_name <> '' THEN 0 ELSE 1 END
+         LIMIT 1\`,
+        [ids, digits]
+      ).catch(() => ({ rows: [] }));
+      const row = saved.rows[0] || {};
+      const label = participant?.notify || participant?.name || participant?.verifiedName ||
+        row.display_name || row.push_name;
+      return {
+        label: label || 'WhatsApp contact name unavailable',
+        jid: participant?.id || participant?.phoneNumber || participant?.lid || null
+      };
+    };
+
+    const adminDetails = await Promise.all(admins.map(describeParticipant));
+    const creatorJid = metadata.owner || metadata.subjectOwner || null;
+    const creatorParticipant = participants.find(p =>
+      idsMatchForGroupInfo(p, creatorJid)
+    );
+    const creatorDetails = creatorParticipant
+      ? await describeParticipant(creatorParticipant)
+      : creatorJid
+        ? await describeParticipant({ id: creatorJid })
+        : null;
+    const mentions = [...new Set([
+      ...adminDetails.map(item => item.jid),
+      creatorDetails?.jid
+    ].filter(Boolean))];
+
+    return {
+      text: [
+        'WhatsApp group information:',
+        'Name: ' + subject,
+        'Description: ' + description,
+        'Members: ' + participants.length,
+        'Created by: ' + (creatorDetails?.label || 'Creator information unavailable from WhatsApp'),
+        'Group admins (' + admins.length + '): ' + (adminDetails.map(item => item.label).join(', ') || 'Not available'),
+        'Who can send messages: ' + messaging,
+        'Who can edit group info: ' + editing
+      ].join('\n'),
+      mentions
+    };
   }
 
   if (toolName === 'set_group_member_admin') {

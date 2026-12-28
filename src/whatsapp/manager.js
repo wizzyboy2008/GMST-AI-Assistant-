@@ -3,6 +3,7 @@ import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion } from '@whis
 import QRCode from 'qrcode';
 import { resolveWhatsAppAccount, loadAuthState, markAccountStatus, purgeAuthState } from './auth-store.js';
 import { handleIncomingMessage, syncGroupMetadata, welcomeParticipants, goodbyeParticipants } from './message-handler.js';
+import { handleQuizPollUpdates, resumeActiveQuizzes } from './quiz.js';
 
 export class WhatsAppManager {
   constructor() {
@@ -64,6 +65,7 @@ export class WhatsAppManager {
           this.account.jid = sock.user?.id || null;
           await markAccountStatus(this.account.id, 'connected', this.account.jid);
           console.log('WhatsApp connected.');
+          resumeActiveQuizzes(sock).catch(error => console.error('Active quiz restore failed:', error.message));
         }
         if (update.connection === 'close') {
           const disconnectError = update.lastDisconnect?.error;
@@ -96,6 +98,9 @@ export class WhatsAppManager {
           try { await syncGroupMetadata(sock, group.id); }
           catch (error) { console.error('Group metadata sync failed:', error.message); }
         }
+      });
+      sock.ev.on('messages.update', (updates) => {
+        handleQuizPollUpdates(sock, updates).catch(error => console.error('Quiz vote update handler failed:', error.message));
       });
       sock.ev.on('messages.upsert', async ({ type, messages }) => {
         if (type !== 'notify') return;

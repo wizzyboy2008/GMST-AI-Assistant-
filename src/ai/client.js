@@ -12,7 +12,7 @@ function getClient() {
 }
 
 export async function transcribeAudio(buffer, filename = 'voice-note.ogg', mimeType = 'audio/ogg') {
-  const model = process.env.XKIRO_TRANSCRIPTION_MODEL || 'openai/whisper-1';
+  const model = process.env.XKIRO_TRANSCRIPTION_MODEL || 'openai/gpt-4o-mini-transcribe';
   const file = await toFile(buffer, filename, { type: mimeType });
   const result = await getClient().audio.transcriptions.create({ file, model });
   return String(result?.text || '').trim();

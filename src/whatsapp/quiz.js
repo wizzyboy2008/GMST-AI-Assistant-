@@ -171,7 +171,7 @@ export async function resumeActiveQuizzes(sock) {
   const byQuiz = new Map();
   for (const row of result.rows) {
     const entry = restorePoll(row);
-    if (entry) activePolls.set(row.poll_data?.key?.id || JSON.parse(JSON.stringify(row.poll_data)).key?.id, entry);
+    if (entry?.poll?.key?.id) activePolls.set(entry.poll.key.id, entry);
     if (!byQuiz.has(row.quiz_id)) byQuiz.set(row.quiz_id, { closesAt: row.closes_at, jid: row.whatsapp_chat_jid });
   }
   for (const [id, info] of byQuiz) scheduleClose(sock,id,info.jid,info.closesAt);

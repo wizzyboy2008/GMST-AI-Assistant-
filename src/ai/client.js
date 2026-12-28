@@ -19,6 +19,25 @@ function getClient() {
   return client;
 }
 
+let visionModelCache = null;
+export async function resolveVisionModel() {
+  if (process.env.XKIRO_VISION_MODEL) return process.env.XKIRO_VISION_MODEL;
+  if (visionModelCache && visionModelCache.expiresAt > Date.now()) return visionModelCache.id;
+  const catalog = await getClient().models.list();
+  const candidates = (catalog.data || []).filter(model =>
+    model.capabilities?.vision === true &&
+    model.capabilities?.tools === true &&
+    model.access?.available === true &&
+    ['free', 'plan'].includes(model.billing)
+  );
+  candidates.sort((a, b) => (a.access_tier === 'free' ? 0 : 1) - (b.access_tier === 'free' ? 0 : 1));
+  if (!candidates.length) {
+    throw new Error('No vision-capable xKiro model with tool support is currently available on this API key without wallet billing. Set XKIRO_VISION_MODEL only after confirming access and pricing.');
+  }
+  visionModelCache = { id: candidates[0].id, expiresAt: Date.now() + 5 * 60 * 1000 };
+  return visionModelCache.id;
+}
+
 export async function transcribeAudio(buffer, filename = 'voice-note.ogg', mimeType = 'audio/ogg') {
   const model = process.env.XKIRO_TRANSCRIPTION_MODEL || 'openai/gpt-4o-mini-transcribe';
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'gmst-audio-'));

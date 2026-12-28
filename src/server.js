@@ -99,7 +99,7 @@ if(token){auth.classList.add('hidden');controls.classList.remove('hidden');refre
 </script></body></html>`;
 
 export function buildServer() {
-  const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' } });
+  const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' }, bodyLimit: 15 * 1024 * 1024 });
   const pairingPassword = process.env.GMST_PAIRING_PASSWORD;
   const signDashboardToken = (purpose, issuedAt, nonce) => {
     const payload = `${purpose}.${issuedAt}.${nonce}`;
@@ -255,20 +255,60 @@ export function buildServer() {
     return { items: result.rows.reverse() };
   });
   app.post('/api/dashboard/chats/:chatId/messages', async (request, reply) => {
-    const body = String(request.body?.text || '').trim();
-    if (!body || body.length > 4000) return reply.code(400).send({ error: 'Message must contain 1–4000 characters.' });
+    const input = request.body || {};
+    const kind = String(input.kind || 'text');
+    const text = String(input.text || input.caption || '').trim();
     if (whatsapp.status().state !== 'connected' || !whatsapp.sock) {
       return reply.code(409).send({ error: 'WhatsApp is not connected.' });
+    }
+    if (kind === 'text' && (!text || text.length > 4000)) {
+      return reply.code(400).send({ error: 'Message must contain 1–4000 characters.' });
     }
     const db = getDatabasePool();
     const chat = await db.query('SELECT id, whatsapp_chat_jid FROM chats WHERE id=$1', [request.params.chatId]);
     if (!chat.rowCount) return reply.code(404).send({ error: 'Chat not found.' });
-    const sent = await whatsapp.sock.sendMessage(chat.rows[0].whatsapp_chat_jid, { text: body });
+
+    let content;
+    let storedType = 'text';
+    let storedBody = text;
+    let metadata = {};
+    if (kind === 'text') {
+      content = { text };
+    } else {
+      const allowedKinds = ['image', 'video', 'audio', 'file'];
+      if (!allowedKinds.includes(kind)) return reply.code(400).send({ error: 'Unsupported attachment type.' });
+      const mimeType = String(input.mimeType || 'application/octet-stream').slice(0, 120);
+      const fileName = String(input.fileName || (kind === 'audio' ? 'Voice note' : 'attachment')).slice(0, 180);
+      const encoded = String(input.data || '');
+      if (!encoded || encoded.length > 14 * 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
+        return reply.code(400).send({ error: 'Attachment is empty or exceeds the 10 MB limit.' });
+      }
+      const buffer = Buffer.from(encoded, 'base64');
+      if (!buffer.length || buffer.length > 10 * 1024 * 1024) {
+        return reply.code(400).send({ error: 'Attachment exceeds the 10 MB limit.' });
+      }
+      metadata = { fileName, mimeType, caption: text || null };
+      if (kind === 'image') {
+        content = { image: buffer, mimetype: mimeType, ...(text ? { caption: text } : {}) };
+        storedBody = '[Image: ' + fileName + ']';
+      } else if (kind === 'video') {
+        content = { video: buffer, mimetype: mimeType, ...(text ? { caption: text } : {}) };
+        storedBody = '[Video: ' + fileName + ']';
+      } else if (kind === 'audio') {
+        content = { audio: buffer, mimetype: mimeType, ptt: true };
+        storedBody = '[Voice note]';
+      } else {
+        content = { document: buffer, mimetype: mimeType, fileName, ...(text ? { caption: text } : {}) };
+        storedBody = '[File: ' + fileName + ']';
+      }
+      storedType = kind;
+    }
+    const sent = await whatsapp.sock.sendMessage(chat.rows[0].whatsapp_chat_jid, content);
     await db.query(
       `INSERT INTO messages (whatsapp_message_id,chat_id,sender_jid,message_type,body,from_me,sent_at,raw_metadata)
-       VALUES ($1,$2,$3,'text',$4,true,now(),'{}'::jsonb)
+       VALUES ($1,$2,$3,$4,$5,true,now(),$6::jsonb)
        ON CONFLICT (chat_id,whatsapp_message_id) DO NOTHING`,
-      [sent?.key?.id || null, chat.rows[0].id, whatsapp.sock.user?.id || null, body]
+      [sent?.key?.id || null, chat.rows[0].id, whatsapp.sock.user?.id || null, storedType, storedBody, JSON.stringify(metadata)]
     );
     await db.query('UPDATE chats SET last_message_at=now(),updated_at=now() WHERE id=$1', [chat.rows[0].id]);
     return { ok: true };

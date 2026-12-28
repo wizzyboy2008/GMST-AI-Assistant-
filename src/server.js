@@ -175,7 +175,7 @@ export function buildServer() {
         (SELECT COUNT(*)::int FROM chats WHERE chat_type = 'group' AND COALESCE(is_archived, false) = false) AS "activeGroups"
     `);
     const recent = await db.query(`
-      SELECT name, whatsapp_chat_jid AS jid, chat_type AS type, last_message_at AS "lastMessageAt"
+      SELECT id, name, whatsapp_chat_jid AS jid, chat_type AS type, last_message_at AS "lastMessageAt"
       FROM chats ORDER BY last_message_at DESC NULLS LAST LIMIT 6
     `);
     return { ...result.rows[0], whatsapp: whatsapp.status(), recentChats: recent.rows };

@@ -71,6 +71,25 @@ async function sendAndStore(sock, accountId, jid, content, options) {
   return sent;
 }
 
+async function startComposing(sock, jid) {
+  let stopped = false;
+  const update = async (state) => {
+    try { await sock.sendPresenceUpdate(state, jid); }
+    catch (error) { console.warn('WhatsApp presence update failed:', error.message); }
+  };
+  await update('composing');
+  const heartbeat = setInterval(() => {
+    if (!stopped) update('composing');
+  }, 7000);
+  heartbeat.unref?.();
+  return async () => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(heartbeat);
+    await update('paused');
+  };
+}
+
 export async function syncGroupMetadata(sock, groupJid) {
   const metadata = await sock.groupMetadata(groupJid);
   const client = await db().connect();
@@ -241,15 +260,23 @@ export async function handleIncomingMessage(sock, accountId, msg) {
   const jid = msg.key.remoteJid;
   if (!jid || jid.endsWith('@newsletter')) return;
   const text = extractText(msg.message);
-  const stored = await saveIncoming(accountId, msg, text);
   if (msg.key.fromMe) return;
 
+  // Show a real WhatsApp composing indicator while the incoming message is processed.
+  const stopComposing = !jid.endsWith('@g.us') ? await startComposing(sock, jid) : null;
+  let stored;
+  try { stored = await saveIncoming(accountId, msg, text); }
+  catch (error) { if (stopComposing) await stopComposing(); throw error; }
+
   if (!stored.isGroup) {
-    await sendAndStore(sock, accountId, jid, {
-      text: `Thanks for contacting GMST AI. For direct assistance, please message the GMST support number: ${dmRedirect}`
-    });
+    try {
+      await sendAndStore(sock, accountId, jid, {
+        text: `Thanks for contacting GMST AI. For direct assistance, please message the GMST support number: ${dmRedirect}`
+      });
+    } finally { if (stopComposing) await stopComposing(); }
     return;
   }
+  if (stopComposing) await stopComposing();
 
   if (await applyAntiLink(sock, msg, stored, text)) return;
   if (!text.trim().toLowerCase().startsWith(aiPrefix.toLowerCase())) return;
@@ -267,13 +294,19 @@ export async function handleIncomingMessage(sock, accountId, msg) {
     }, { quoted: msg });
     return;
   }
+  const stopAIComposing = await startComposing(sock, jid);
   try {
     const history = await loadAIHistory(stored.chatId);
     const reply = await generateAIReply(prompt, history);
-    await persistAI(stored.chatId, prompt, reply);
+    // Send the answer before waiting for the conversation-history write.
     await sendAndStore(sock, accountId, jid, { text: reply }, { quoted: msg });
+    persistAI(stored.chatId, prompt, reply).catch(error =>
+      console.error('AI conversation persistence failed:', error.message)
+    );
   } catch (error) {
     console.error('AI reply failed:', error.message);
     await sendAndStore(sock, accountId, jid, { text: 'GMST AI is temporarily unavailable. Please try again shortly.' }, { quoted: msg });
+  } finally {
+    await stopAIComposing();
   }
 }

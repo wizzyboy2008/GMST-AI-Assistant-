@@ -85,7 +85,7 @@ export class WhatsAppManager {
         try {
           await syncGroupMetadata(sock, event.id);
           if (event.action === 'add') {
-            await welcomeParticipants(sock, event.id, event.participants || []);
+            await welcomeParticipants(sock, event.id, event.participants || [], this.account.id);
           }
         } catch (error) { console.error('Group participant event failed:', error.message); }
       });

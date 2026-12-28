@@ -80,7 +80,7 @@ export async function generateNovaStackVoice(text) {
   const redact = (value, key = '') => {
     if (/key|token|secret|authorization|credential/i.test(key)) return '[redacted]';
     if (typeof value === 'string') {
-      if (/^https?:\\/\\//i.test(value)) {
+      if (value.startsWith('https://') || value.startsWith('http://')) {
         try {
           const u = new URL(value);
           for (const name of [...u.searchParams.keys()]) {
@@ -113,7 +113,7 @@ export async function generateNovaStackVoice(text) {
     payload?.result?.audio_url, payload?.result?.audioUrl, payload?.result?.url,
     payload?.audio?.url, payload?.data?.audio?.url, payload?.result?.audio?.url
   ];
-  const audioUrl = candidates.find(value => typeof value === 'string' && /^https:\\/\\//i.test(value));
+  const audioUrl = candidates.find(value => typeof value === 'string' && value.startsWith('https://'));
   if (typeof audioUrl !== 'string') {
     const keys = payload && typeof payload === 'object' ? Object.keys(payload).join(', ') : typeof payload;
     throw new Error(`NovaStack response contained no recognised audio URL (top-level keys: ${keys || 'none'}).`);

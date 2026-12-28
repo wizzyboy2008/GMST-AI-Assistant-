@@ -20,6 +20,10 @@ function validUuid(value) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || ''));
 }
 
+function containsSensitiveContent(key, value) {
+  return /(?:password|passcode|token|api key|secret|health|diagnos|religion|politic|sexual|home address|private number|bank account)/i.test(key + ' ' + value);
+}
+
 async function writeAudit(stored, toolName, requestedBy, authorization, input, output = null, errorMessage = null) {
   await db().query(
     `INSERT INTO ai_tool_logs (tool_name,requested_by,authorization_result,input,output,error_message)
@@ -51,17 +55,9 @@ export async function executeAIMemoryTool(stored, speaker, toolName, args = {}) 
         requireAdmin(speaker);
         if (!String(args.subject_key || '').trim()) throw new Error('Student memory search requires the exact subject_key.');
       }
-      const params = [query];
-      let where = [];
-      if (scope === 'all' || scope === 'global') where.push(`(scope='global' AND chat_id IS NULL)`);
-      if (scope === 'all' || scope === 'group') where.push(`(scope='group' AND chat_id=$2)`);
-      if (scope === 'student') {
-        params.push(stored.chatId, String(args.subject_key).trim());
-        where.push(`(scope='student' AND chat_id=$2 AND subject_key=$3)`);
-      }
-      if (scope === 'global') { /* global scope needs no chat filter */ }
-      if (scope === 'group') params.push(stored.chatId);
-      const searchParams = scope === 'student' ? params : scope === 'group' ? [query, stored.chatId] : scope === 'all' ? [query, stored.chatId] : [query];
+      const searchParams = scope === 'student'
+        ? [query, stored.chatId, String(args.subject_key).trim()]
+        : scope === 'group' || scope === 'all' ? [query, stored.chatId] : [query];
       const searchWhere = scope === 'all'
         ? `((scope='global' AND chat_id IS NULL) OR (scope='group' AND chat_id=$2))`
         : scope === 'global' ? `scope='global' AND chat_id IS NULL`
@@ -90,8 +86,8 @@ export async function executeAIMemoryTool(stored, speaker, toolName, args = {}) 
       const subject = saveScope === 'student' ? cleanString(args.subject_key, 120, 'Student subject_key') : null;
       const importance = Math.min(5, Math.max(1, Number(args.importance) || 3));
       const expiryDays = args.expires_in_days == null ? null : Math.min(3650, Math.max(1, Number(args.expires_in_days) || 1));
-      if (saveScope === 'student' && /(?:password|passcode|token|health|diagnos|religion|politic|sexual|home address|private number)/i.test(value)) {
-        throw new Error('This memory appears to contain sensitive personal information and cannot be stored.');
+      if (containsSensitiveContent(key, value)) {
+        throw new Error('This memory appears to contain sensitive personal information or credentials and cannot be stored.');
       }
       const client = await db().connect();
       let row;
@@ -175,7 +171,8 @@ export async function executeAIMemoryTool(stored, speaker, toolName, args = {}) 
       return { cleaned: true, deleted_count: result.rowCount, deleted_keys: result.rows.map(row => row.memory_key) };
     }
   } catch (error) {
-    await writeAudit(stored, toolName, requestedBy, 'error', args, null, String(error.message || error).slice(0, 500));
+    const safeInput = { scope: args.scope || null, memory_id: args.memory_id || null, memory_key: args.memory_key || null, query: args.query || null };
+    await writeAudit(stored, toolName, requestedBy, 'error', safeInput, null, String(error.message || error).slice(0, 500));
     throw error;
   }
 }

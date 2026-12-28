@@ -63,13 +63,60 @@ export async function generateNovaStackVoice(text) {
     throw new Error(`NovaStack voice request failed (${response.status}): ${detail}`);
   }
 
-  const payload = await response.json();
+  const responseText = await response.text();
+  let payload;
+  try {
+    payload = JSON.parse(responseText);
+  } catch {
+    const preview = responseText.slice(0, 1200);
+    console.error('NovaStack returned non-JSON response', {
+      contentType: response.headers.get('content-type'),
+      bodyPreview: preview
+    });
+    throw new Error('NovaStack returned a non-JSON voice response.');
+  }
+
+  // Capture the response shape without exposing credentials or large audio data.
+  const redact = (value, key = '') => {
+    if (/key|token|secret|authorization|credential/i.test(key)) return '[redacted]';
+    if (typeof value === 'string') {
+      if (/^https?:\\/\\//i.test(value)) {
+        try {
+          const u = new URL(value);
+          for (const name of [...u.searchParams.keys()]) {
+            if (/key|token|secret|signature|auth/i.test(name)) u.searchParams.set(name, '[redacted]');
+          }
+          return u.toString().slice(0, 500);
+        } catch { return value.slice(0, 500); }
+      }
+      return value.length > 500 ? `[string length=${value.length}]` : value;
+    }
+    if (Array.isArray(value)) return value.slice(0, 5).map(item => redact(item));
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).slice(0, 30).map(([k, v]) => [k, redact(v, k)]));
+    }
+    return value;
+  };
+  console.info('NovaStack voice response structure', {
+    status: response.status,
+    contentType: response.headers.get('content-type'),
+    payload: redact(payload)
+  });
+
   if (payload?.success === false) {
     throw new Error(String(payload.message || payload.error || 'NovaStack voice generation failed.'));
   }
-  const audioUrl = payload?.audio_url || payload?.data?.audio_url;
+
+  const candidates = [
+    payload?.audio_url, payload?.audioUrl, payload?.url,
+    payload?.data?.audio_url, payload?.data?.audioUrl, payload?.data?.url,
+    payload?.result?.audio_url, payload?.result?.audioUrl, payload?.result?.url,
+    payload?.audio?.url, payload?.data?.audio?.url, payload?.result?.audio?.url
+  ];
+  const audioUrl = candidates.find(value => typeof value === 'string' && /^https:\\/\\//i.test(value));
   if (typeof audioUrl !== 'string') {
-    throw new Error('NovaStack response did not contain an audio_url.');
+    const keys = payload && typeof payload === 'object' ? Object.keys(payload).join(', ') : typeof payload;
+    throw new Error(`NovaStack response contained no recognised audio URL (top-level keys: ${keys || 'none'}).`);
   }
 
   const parsedUrl = new URL(audioUrl);

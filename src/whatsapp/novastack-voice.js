@@ -135,6 +135,9 @@ export async function generateNovaStackVoice(text) {
     if (!value || typeof value !== 'object') return null;
     for (const [key, child] of Object.entries(value)) {
       if (isAudioField(key)) {
+        // Preserve provider audio references verbatim here. They may be quoted
+        // relative paths, which are normalized and host-validated after polling.
+        if (typeof child === 'string' && child.trim()) return child;
         const direct = findUrlString(child);
         if (direct) return direct;
       }

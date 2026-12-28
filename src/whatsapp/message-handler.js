@@ -3,7 +3,7 @@ import { generateAIReply } from '../ai/client.js';
 
 const db = () => getDatabasePool();
 const dmRedirect = process.env.BOT_DM_REDIRECT_NUMBER || '+2347075673726';
-const aiPrefix = process.env.BOT_GROUP_AI_PREFIX || '!ai';
+const aiPrefix = process.env.BOT_GROUP_AI_PREFIX || '>';
 
 function unwrapMessage(message = {}) {
   let current = message;
@@ -315,8 +315,9 @@ export async function handleIncomingMessage(sock, accountId, msg) {
   const stored = await saveIncoming(accountId, msg, text);
 
   if (await applyAntiLink(sock, msg, stored, text)) return;
-  if (!text.trim().toLowerCase().startsWith(aiPrefix.toLowerCase())) return;
-  const prompt = text.trim().slice(aiPrefix.length).trim();
+  const commandPrefix = `${aiPrefix} `;
+  if (!text.trim().toLowerCase().startsWith(commandPrefix.toLowerCase())) return;
+  const prompt = text.trim().slice(commandPrefix.length).trim();
   if (!prompt) {
     await sendAndStore(sock, accountId, jid, { text: `Please add your question after ${aiPrefix}.` }, { quoted: msg });
     return;

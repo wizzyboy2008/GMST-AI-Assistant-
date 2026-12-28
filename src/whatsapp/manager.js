@@ -1,6 +1,5 @@
 import 'dotenv/config';
 import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion } from '@whiskeysockets/baileys';
-import { Boom } from '@hapi/boom';
 import QRCode from 'qrcode';
 import { resolveWhatsAppAccount, loadAuthState, markAccountStatus, purgeAuthState } from './auth-store.js';
 import { handleIncomingMessage, syncGroupMetadata, welcomeParticipants } from './message-handler.js';
@@ -67,7 +66,8 @@ export class WhatsAppManager {
           console.log('WhatsApp connected.');
         }
         if (update.connection === 'close') {
-          const code = new Boom(update.lastDisconnect?.error).output?.statusCode;
+          const disconnectError = update.lastDisconnect?.error;
+          const code = disconnectError?.output?.statusCode ?? disconnectError?.statusCode;
           this.sock = null;
           if (code === DisconnectReason.loggedOut || this.intentionalLogout) {
             this.state = 'logged_out';
@@ -85,7 +85,6 @@ export class WhatsAppManager {
         try {
           await syncGroupMetadata(sock, event.id);
           if (event.action === 'add') {
-            const { welcomeParticipants } = await import('./message-handler.js');
             await welcomeParticipants(sock, event.id, event.participants || []);
           }
         } catch (error) { console.error('Group participant event failed:', error.message); }

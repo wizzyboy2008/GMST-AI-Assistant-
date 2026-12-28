@@ -105,8 +105,9 @@ export class WhatsAppManager {
       sock.ev.on('messages.upsert', async ({ type, messages }) => {
         if (type !== 'notify') return;
         for (const message of messages) {
-          try { await handleIncomingMessage(sock, this.account.id, message); }
-          catch (error) { console.error('Incoming message handler failed:', error.message); }
+          handleIncomingMessage(sock, this.account.id, message).catch(error => {
+            console.error('Incoming message handler failed:', error.message);
+          });
         }
       });
       return this.status();

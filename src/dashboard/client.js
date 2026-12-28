@@ -99,7 +99,7 @@ function clearReply(){selectedReply=null;const p=$('replyPreview');if(p){p.class
 function updateMentionSuggestions(){
  const input=$('sendText'), box=$('mentionSuggestions');
  if(!input||!box)return;
- const cursor=input.selectionStart, before=input.value.slice(0,cursor), match=before.match(/(?:^|\\s)@([\\w.]*)$/);
+ const cursor=input.selectionStart, before=input.value.slice(0,cursor), match=before.match(/(?:^|\s)@([\w.]*)$/);
  if(!match||!mentionParticipants.length){box.classList.remove('visible');box.innerHTML='';return;}
  const query=match[1].toLowerCase();
  const matches=mentionParticipants.filter(p=>(p.name||p.jid||'').toLowerCase().includes(query)||(p.jid||'').split('@')[0].includes(query)).slice(0,8);

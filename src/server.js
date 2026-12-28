@@ -2,9 +2,34 @@ import 'dotenv/config';
 import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import Fastify from 'fastify';
 import { readFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import ffmpegPath from 'ffmpeg-static';
 import { whatsapp } from './whatsapp/manager.js';
 import { checkDatabaseHealth, getDatabasePool } from './config/database.js';
 import { dashboardPage } from './dashboard/page.js';
+
+async function toWhatsAppVoiceNote(inputBuffer, inputMimeType) {
+  if (!ffmpegPath) throw new Error('Audio conversion is unavailable on this server.');
+  const args = [
+    '-hide_banner', '-loglevel', 'error',
+    '-i', 'pipe:0',
+    '-vn', '-ac', '1', '-ar', '48000',
+    '-c:a', 'libopus', '-b:a', '32k',
+    '-application', 'voip', '-f', 'ogg', 'pipe:1'
+  ];
+  const child = spawn(ffmpegPath, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  const chunks = [];
+  let stderr = '';
+  child.stdout.on('data', chunk => chunks.push(chunk));
+  child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+  child.stdin.end(inputBuffer);
+  const [code] = await once(child, 'close');
+  if (code !== 0) throw new Error('Voice-note audio conversion failed: ' + stderr.slice(-500));
+  const output = Buffer.concat(chunks);
+  if (!output.length) throw new Error('Voice-note conversion returned empty audio.');
+  return output;
+}
 
 const pairingPage = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#090909"><title>GMST • WhatsApp Link</title>
@@ -316,7 +341,10 @@ export function buildServer() {
         content = { video: buffer, mimetype: mimeType, ...(text ? { caption: text } : {}) };
         storedBody = '[Video: ' + fileName + ']';
       } else if (kind === 'audio') {
-        content = { audio: buffer, mimetype: mimeType, ptt: true };
+        const voiceBuffer = await toWhatsAppVoiceNote(buffer, mimeType);
+        content = { audio: voiceBuffer, mimetype: 'audio/ogg; codecs=opus', ptt: true };
+        metadata.originalMimeType = mimeType;
+        metadata.transcodedMimeType = 'audio/ogg; codecs=opus';
         storedBody = '[Voice note]';
       } else {
         content = { document: buffer, mimetype: mimeType, fileName, ...(text ? { caption: text } : {}) };

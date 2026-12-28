@@ -139,11 +139,12 @@ export class WhatsAppManager {
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     try {
-      if (this.sock) {
-        await this.sock.logout();
-      } else {
-        await purgeAuthState(this.account.id);
-      }
+      if (this.sock) await this.sock.logout();
+      await purgeAuthState(this.account.id);
+      this.sock = null;
+      this.state = 'logged_out';
+      this.qrDataUrl = null;
+      this.pairingCode = null;
     } catch (error) {
       this.intentionalLogout = false;
       throw error;

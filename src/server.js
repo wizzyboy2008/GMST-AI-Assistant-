@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { randomBytes } from 'node:crypto';
 import Fastify from 'fastify';
 import { whatsapp } from './whatsapp/manager.js';
 import { checkDatabaseHealth, getDatabasePool } from './config/database.js';
@@ -34,7 +35,7 @@ button{width:100%;height:49px;border:1px solid #d7ddda;border-radius:12px;backgr
 <div class="status"><span id="dot" class="dot"></span><span id="status">Waiting for connection status…</span></div>
 <div id="qrwrap"><img id="qr" alt="WhatsApp pairing QR code"><p id="qrhint">Open WhatsApp → Linked devices → Link a device</p></div>
 <button id="refresh" class="subbtn" type="button">Refresh connection status</button>
-<a href="/dashboard" style="display:flex;align-items:center;justify-content:center;height:46px;margin-top:10px;border:1px solid #525957;border-radius:12px;background:rgba(255,255,255,.055);color:#dce1de;text-decoration:none;font-size:13px;font-weight:700">Open Phase B dashboard ↗</a>
+<button id="openDashboard" class="subbtn" type="button">Open Phase B dashboard ↗</button>
 <div class="divider"></div>
 <div class="section-title">PAIR WITH PHONE NUMBER</div>
 <p class="hint">Enter the WhatsApp number including country code, without spaces.</p>
@@ -80,6 +81,7 @@ async function unlock(){
  if(poller)clearInterval(poller);poller=setInterval(refresh,4000);
 }
 el('unlock').addEventListener('click',unlock);
+el('openDashboard').addEventListener('click',async function(){const button=el('openDashboard');button.disabled=true;button.textContent='Opening dashboard…';try{const result=await api('/api/dashboard/entry-ticket','POST');window.location.assign(result.url)}catch(error){setStatus(error.message,'bad');button.disabled=false;button.textContent='Open Phase B dashboard ↗'}});
 tokenInput.addEventListener('keydown',function(event){if(event.key==='Enter')unlock()});
 el('refresh').addEventListener('click',async function(){el('refresh').disabled=true;setStatus('Refreshing status…','');await refresh();el('refresh').disabled=false});
 el('pair').addEventListener('click',async function(){
@@ -97,15 +99,41 @@ if(token){auth.classList.add('hidden');controls.classList.remove('hidden');refre
 export function buildServer() {
   const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' } });
   const pairingPassword = process.env.GMST_PAIRING_PASSWORD;
+  const dashboardTickets = new Map();
+  const dashboardSessions = new Map();
   app.get('/health', async () => ({ ok: true, service: 'gmst-whatsapp-bot' }));
   app.get('/', async (_request, reply) => reply.type('text/html; charset=utf-8').send(pairingPage));
   app.get('/pair', async (_request, reply) => reply.type('text/html; charset=utf-8').send(pairingPage));
-  app.get('/dashboard', async (_request, reply) => reply.type('text/html; charset=utf-8').send(dashboardPage));
+  app.get('/dashboard', async (request, reply) => {
+    const ticket = String(request.query?.ticket || '');
+    if (ticket) {
+      const expiresAt = dashboardTickets.get(ticket);
+      dashboardTickets.delete(ticket);
+      if (!expiresAt || expiresAt < Date.now()) return reply.code(401).type('text/plain').send('This dashboard link has expired. Return to pairing and try again.');
+      const session = randomBytes(32).toString('hex');
+      dashboardSessions.set(session, Date.now() + 12 * 60 * 60 * 1000);
+      reply.header('Set-Cookie', 'gmst_dashboard_session=' + session + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200; Secure');
+    }
+    return reply.type('text/html; charset=utf-8').send(dashboardPage);
+  });
   app.addHook('preHandler', async (request, reply) => {
     const pathname = new URL(request.url, 'http://localhost').pathname;
-    if (pathname === '/health' || pathname === '/' || pathname === '/pair' || pathname === '/dashboard') return;
+    if (pathname === '/health' || pathname === '/' || pathname === '/pair' || pathname === '/dashboard' || pathname === '/api/dashboard/entry-ticket') {
+      if (pathname !== '/api/dashboard/entry-ticket') return;
+    }
     if (!pairingPassword) return reply.code(503).send({ error: 'Pairing password is not configured.' });
+    const cookies = Object.fromEntries(String(request.headers.cookie || '').split(';').map(part => { const i = part.indexOf('='); return i < 0 ? ['', ''] : [part.slice(0, i).trim(), part.slice(i + 1).trim()]; }).filter(([key]) => key));
+    const session = cookies.gmst_dashboard_session;
+    const expiry = session ? dashboardSessions.get(session) : 0;
+    if (session && expiry && expiry > Date.now()) return;
+    if (session) dashboardSessions.delete(session);
     if (request.headers.authorization !== `Bearer ${pairingPassword}`) return reply.code(401).send({ error: 'Incorrect password.' });
+  });
+  app.post('/api/dashboard/entry-ticket', async (request, reply) => {
+    if (!pairingPassword || request.headers.authorization !== `Bearer ${pairingPassword}`) return reply.code(401).send({ error: 'Incorrect password.' });
+    const ticket = randomBytes(24).toString('hex');
+    dashboardTickets.set(ticket, Date.now() + 120000);
+    return { url: '/dashboard?ticket=' + ticket };
   });
   app.get('/api/status', async () => whatsapp.status());
   app.get('/api/health/database', async () => checkDatabaseHealth());
